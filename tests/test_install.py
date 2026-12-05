@@ -125,6 +125,19 @@ def test_should_restore_a_file_exactly_after_install_then_uninstall(
     assert target.read_text() == "# Title\n\ntop\n\nbottom\n"
 
 
+def test_should_preserve_non_ascii_user_text(tmp_path: Path) -> None:
+    # Arrange
+    target = tmp_path / "AGENTS.md"
+    target.write_text("# Notes café — déjà vu\n", encoding="utf-8")
+
+    # Act
+    apply_marked_block(target, "block")
+    remove_marked_block(target)
+
+    # Assert
+    assert target.read_text(encoding="utf-8") == "# Notes café — déjà vu\n"
+
+
 def test_should_report_unchanged_when_removing_absent_block(tmp_path: Path) -> None:
     # Act
     change = remove_marked_block(tmp_path / "AGENTS.md")

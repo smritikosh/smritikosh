@@ -63,16 +63,16 @@ def apply_marked_block(path: Path, block: str) -> Change:
     region = _region(block)
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(region + "\n")
+        path.write_text(region + "\n", encoding="utf-8")
         return Change(path, "created")
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     start, end = _markers(path, text)
     if start == -1:
-        path.write_text(text.rstrip("\n") + "\n\n" + region + "\n")
+        path.write_text(text.rstrip("\n") + "\n\n" + region + "\n", encoding="utf-8")
         return Change(path, "updated")
     if text[start : end + len(END)] == region:
         return Change(path, "unchanged")
-    path.write_text(text[:start] + region + text[end + len(END) :])
+    path.write_text(text[:start] + region + text[end + len(END) :], encoding="utf-8")
     return Change(path, "updated")
 
 
@@ -80,7 +80,7 @@ def remove_marked_block(path: Path) -> Change:
     """Strip the marked block; delete the file when nothing else remains."""
     if not path.exists():
         return Change(path, "unchanged")
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     start, end = _markers(path, text)
     if start == -1:
         return Change(path, "unchanged")
@@ -89,7 +89,7 @@ def remove_marked_block(path: Path) -> Change:
     if not remaining:
         path.unlink()
     else:
-        path.write_text(remaining + "\n")
+        path.write_text(remaining + "\n", encoding="utf-8")
     return Change(path, "removed")
 
 
@@ -113,11 +113,11 @@ class _AgentsWriter:
 def _write_file(path: Path, text: str) -> Change:
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
+        path.write_text(text, encoding="utf-8")
         return Change(path, "created")
-    if path.read_text() == text:
+    if path.read_text(encoding="utf-8") == text:
         return Change(path, "unchanged")
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     return Change(path, "updated")
 
 
