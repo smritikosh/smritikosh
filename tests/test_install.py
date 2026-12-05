@@ -162,6 +162,22 @@ def test_should_stop_install_when_the_end_marker_is_missing(tmp_path: Path) -> N
     assert (tmp_path / "AGENTS.md").read_text() == original
 
 
+def test_should_report_files_written_before_a_later_failure(tmp_path: Path) -> None:
+    # Arrange: claude fails on a broken CLAUDE.md, agents is written first
+    (tmp_path / "CLAUDE.md").write_text(f"{START}\nbroken\n")
+
+    # Act
+    result = CliRunner().invoke(
+        main,
+        ["install", str(tmp_path), "--platform", "agents", "--platform", "claude"],
+    )
+
+    # Assert
+    assert result.exit_code == 1
+    assert "AGENTS.md" in result.output
+    assert (tmp_path / "AGENTS.md").exists()
+
+
 def test_should_install_and_uninstall_agents_file(tmp_path: Path) -> None:
     # Arrange
     runner = CliRunner()

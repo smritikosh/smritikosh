@@ -282,16 +282,14 @@ def _run(
     platforms: tuple[str, ...],
     step: Callable[[install.PlatformWriter], list[install.Change]],
 ) -> list[install.Change]:
+    changes = []
     try:
-        changes = [
-            change
-            for name in (platforms or _PLATFORMS)
-            for change in step(install.WRITERS[name])
-        ]
+        for name in platforms or _PLATFORMS:
+            for change in step(install.WRITERS[name]):
+                click.echo(f"{change.status}  {change.path}")
+                changes.append(change)
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
-    for change in changes:
-        click.echo(f"{change.status}  {change.path}")
     return changes
 
 
