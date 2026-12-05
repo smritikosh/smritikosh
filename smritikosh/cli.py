@@ -283,7 +283,7 @@ def _run(
     platforms: tuple[str, ...],
     step: Callable[[install.PlatformWriter], list[install.Change]],
 ) -> list[install.Change]:
-    changes = []
+    changes: list[install.Change] = []
     try:
         for name in platforms or _PLATFORMS:
             for change in step(install.WRITERS[name]):
