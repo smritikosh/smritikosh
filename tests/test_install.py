@@ -110,6 +110,21 @@ def test_should_remove_block_but_keep_user_text(tmp_path: Path) -> None:
     assert START not in text
 
 
+def test_should_restore_a_file_exactly_after_install_then_uninstall(
+    tmp_path: Path,
+) -> None:
+    # Arrange: a block the user left in the middle of their own text
+    target = tmp_path / "AGENTS.md"
+    original = f"# Title\n\ntop\n\n{START}\nblock\n{END}\n\nbottom\n"
+    target.write_text(original)
+
+    # Act
+    remove_marked_block(target)
+
+    # Assert
+    assert target.read_text() == "# Title\n\ntop\n\nbottom\n"
+
+
 def test_should_report_unchanged_when_removing_absent_block(tmp_path: Path) -> None:
     # Act
     change = remove_marked_block(tmp_path / "AGENTS.md")

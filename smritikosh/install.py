@@ -84,7 +84,8 @@ def remove_marked_block(path: Path) -> Change:
     start, end = _markers(path, text)
     if start == -1:
         return Change(path, "unchanged")
-    remaining = (text[:start] + text[end + len(END) :]).strip()
+    parts = [text[:start].rstrip("\n"), text[end + len(END) :].strip("\n")]
+    remaining = "\n\n".join(part for part in parts if part)
     if not remaining:
         path.unlink()
     else:
