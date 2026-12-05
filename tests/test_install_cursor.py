@@ -7,7 +7,7 @@ from pathlib import Path
 from click.testing import CliRunner, Result
 
 from smritikosh.cli import main
-from smritikosh.install import START, render_instructions
+from smritikosh.install import render_instructions
 
 
 def _cursor(command: str, root: Path) -> Result:
@@ -26,7 +26,6 @@ def test_should_write_an_always_applied_rule(tmp_path: Path) -> None:
     assert result.exit_code == 0, result.output
     frontmatter, body = _rule(tmp_path).read_text().split("---\n")[1:3]
     assert "alwaysApply: true" in frontmatter
-    assert START in body
     assert render_instructions() in body
 
 

@@ -137,7 +137,7 @@ class _CursorWriter:
             "description: Explore this repository with the Smritikosh index\n"
             "alwaysApply: true\n"
             "---\n\n"
-            f"{_region(block)}\n"
+            f"{block}\n"
         )
         return [_write_file(root / self.rule, text)]
 
