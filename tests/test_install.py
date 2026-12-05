@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 
 import pytest
@@ -189,6 +190,22 @@ def test_should_report_files_written_before_a_later_failure(tmp_path: Path) -> N
     assert result.exit_code == 1
     assert "AGENTS.md" in result.output
     assert (tmp_path / "AGENTS.md").exists()
+
+
+def test_should_quote_the_git_add_hint_for_paths_with_spaces(tmp_path: Path) -> None:
+    # Arrange
+    repo = tmp_path / "my repo"
+    repo.mkdir()
+
+    # Act
+    result = CliRunner().invoke(main, ["install", str(repo), "--platform", "agents"])
+
+    # Assert
+    hint = next(
+        line for line in result.output.splitlines() if line.startswith("git add")
+    )
+    assert "'" in hint
+    assert str(repo / "AGENTS.md") in shlex.split(hint)
 
 
 def test_should_install_and_uninstall_agents_file(tmp_path: Path) -> None:

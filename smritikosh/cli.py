@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.metadata
+import shlex
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -314,7 +315,7 @@ def install_agents(repo_path: str, platforms: tuple[str, ...], project: bool) ->
     changes = _run(platforms, lambda writer: writer.write(root, block))
     written = [str(c.path) for c in changes if c.status in ("created", "updated")]
     if written:
-        click.echo("git add " + " ".join(written))
+        click.echo(shlex.join(["git", "add", *written]))
     if not project:
         click.echo(
             "Files are project-local; machine-global install is not yet supported."
