@@ -1,8 +1,7 @@
 """Write agent-instruction blocks for Claude, Cursor and AGENTS.md.
 
 The block is rendered from the same source as ``explore tools`` so the two
-cannot drift. Each platform writer owns its target files; the ``agents`` writer
-below is the reference the others follow.
+cannot drift.
 """
 
 from __future__ import annotations
@@ -94,7 +93,7 @@ def remove_marked_block(path: Path) -> Change:
 
 
 class PlatformWriter(Protocol):
-    name: str  # "agents" | "cursor" | "claude"
+    name: str
 
     def write(self, root: Path, block: str) -> list[Change]: ...
     def remove(self, root: Path) -> list[Change]: ...
