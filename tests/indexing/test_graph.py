@@ -467,6 +467,61 @@ def test_should_not_guess_the_target_of_an_untyped_receiver() -> None:
     assert edges == set()
 
 
+def test_should_resolve_methods_on_elements_of_typed_collections() -> None:
+    edges = _edges(
+        {
+            "models.py": """
+            class Metric:
+                def reset(self): ...
+                def update(self): ...
+            """,
+            "app.py": """
+            from models import Metric as Row
+            def run(batch: Sequence[Row]):
+                rows: list[Row] = []
+                for row in rows:
+                    row.reset()
+                    row.update()
+                rows.reset()
+                for item in batch:
+                    item.update()
+            def unknown(batch: list[Row | Other]):
+                for row in batch:
+                    row.reset()
+            def mapping(batch: dict[str, Row]):
+                for row in batch:
+                    row.reset()
+            """,
+        }
+    )
+    assert edges == {
+        ("app.py:run", "models.py:Metric.reset"),
+        ("app.py:run", "models.py:Metric.update"),
+    }
+
+
+def test_loop_types_do_not_leak_between_loops() -> None:
+    symbols, calls, imports = _graph(
+        "app.py",
+        """
+        class A:
+            def save(self): ...
+        class B:
+            def save(self): ...
+        def run(first: list[A], second: list[B], unknown):
+            for item in first: item.save()
+            for item in second: item.save()
+            for item in unknown: item.save()
+            item.save()
+        """,
+    )
+    edges = resolve({"app.py"}, symbols, calls, imports)
+    assert {(e.line, e.dst) for e in edges} == {
+        (7, "app.py:A.save"),
+        (8, "app.py:B.save"),
+    }
+
+
 def test_should_follow_from_imports() -> None:
     edges = _edges(
         {

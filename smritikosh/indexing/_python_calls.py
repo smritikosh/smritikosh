@@ -77,16 +77,9 @@ def return_facts(function: Node) -> tuple[str | None, list[str]]:
     return hint, sorted({v for v in values if v})
 
 
-@sm.tracked
-def annotation(node: Node | None) -> str | None:
-    """Unwrap type hints with a single non-null receiver, never containers."""
-    if node is None:
-        return None
-    text = "".join(node.text.decode().split())
+def _unwrap(text: str) -> str:
     while text:
         text = text.strip("\"'").removeprefix("typing.")
-        if text.isidentifier():
-            return text
         outer, _, inner = text.partition("[")
         if outer in ("Final", "Optional") and inner.endswith("]"):
             text = inner[:-1]
@@ -97,5 +90,45 @@ def annotation(node: Node | None) -> str | None:
         elif outer == "Union" and inner.endswith("]"):
             text = inner[:-1].removesuffix(",None").removeprefix("None,")
         else:
-            return None
+            break
+    return text
+
+
+@sm.tracked
+def annotation(node: Node | None) -> str | None:
+    """Unwrap type hints with a single non-null receiver, never containers."""
+    if node is None:
+        return None
+    text = _unwrap("".join(node.text.decode().split()))
+    return text if text.isidentifier() else None
+
+
+@sm.tracked
+def element_type(node: Node | None) -> str | None:
+    """Only infer an item type for homogeneous iterables, not mapping values."""
+    if node is None:
+        return None
+    text = _unwrap("".join(node.text.decode().split()))
+    outer, _, inner = text.partition("[")
+    if not inner.endswith("]"):
+        return None
+    if outer in ("tuple", "Tuple") and inner.endswith(",...]"):
+        item = _unwrap(inner[:-5])
+    elif outer in {
+        "list",
+        "List",
+        "set",
+        "Set",
+        "frozenset",
+        "FrozenSet",
+        "Iterable",
+        "Sequence",
+        "Iterator",
+        "Collection",
+    }:
+        item = _unwrap(inner[:-1])
+    else:
+        return None
+    if item.isidentifier():
+        return item
     return None

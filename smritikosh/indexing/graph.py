@@ -11,7 +11,12 @@ from tree_sitter import Node, Query, QueryCursor
 from tree_sitter_language_pack import get_language
 
 from smritikosh.engine import sm
-from smritikosh.indexing._python_calls import annotation, expression, return_facts
+from smritikosh.indexing._python_calls import (
+    annotation,
+    element_type,
+    expression,
+    return_facts,
+)
 from smritikosh.models import Call, Capture, Edge, Import, ParsedFile, Symbol
 
 _KINDS = {
@@ -43,9 +48,24 @@ def graph_file(
     owners = {s.id: s.parent for s in symbols if s.kind == "method"}
     bindings: dict[tuple[str, str], set[str | None]] = defaultdict(set)
     locals_by_scope: dict[tuple[str, str], tuple[int, str | None]] = {}
+    elements: dict[tuple[str, str], str] = {}
+    loop_ends: dict[tuple[str, str], int] = {}
     calls: list[Call] = []
     imports: list[Import] = []
     for _, match in QueryCursor(query).matches(parsed.tree.root_node):
+        if "loop" in match:
+            body = match["loop"][0]
+            scope = _innermost(spans, body.start_byte, body.end_byte)
+            if scope:
+                iterable = match["iterable"][0].text.decode()
+                key = (scope, match["item"][0].text.decode())
+                locals_by_scope[key] = (
+                    body.start_byte,
+                    elements.get((scope, iterable)),
+                )
+                loop_ends[key] = body.end_byte
+                elements.pop(key, None)
+            continue
         if "binding" in match:
             node = match["binding"][0]
             scope = _innermost(spans, node.start_byte, node.end_byte)
@@ -59,6 +79,13 @@ def graph_file(
                 key = (scope, match["local"][0].text.decode())
                 if key[1] in ("self", "cls"):
                     continue
+                if key in loop_ends and node.start_byte >= loop_ends[key]:
+                    del loop_ends[key]
+                    del locals_by_scope[key]
+                if item := element_type(node.child_by_field_name("type")):
+                    elements[key] = item
+                else:
+                    elements.pop(key, None)
                 if key in locals_by_scope and locals_by_scope[key][1] != value:
                     value = None  # Branches or reassignments disagree.
                 locals_by_scope[key] = (node.end_byte, value)
@@ -95,8 +122,10 @@ def graph_file(
         name = text["name"]
         if receiver:
             root, dot, rest = receiver.partition(".")
-            end, value = locals_by_scope.get((scope, root), (0, None))
-            if end <= node.start_byte and value:
+            key = (scope, root)
+            end, value = locals_by_scope.get(key, (0, None))
+            inside = key not in loop_ends or node.end_byte <= loop_ends[key]
+            if inside and end <= node.start_byte and value:
                 receiver = value + dot + rest
         else:
             end, value = locals_by_scope.get((scope, name), (0, None))

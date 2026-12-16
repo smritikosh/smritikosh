@@ -13,6 +13,7 @@
 (assignment left: (identifier) @local) @binding
 (typed_parameter (identifier) @local) @binding
 (typed_default_parameter name: (identifier) @local) @binding
+(for_statement left: (identifier) @item right: (_) @iterable body: (block) @loop)
 
 ((assignment
    left: (attribute
