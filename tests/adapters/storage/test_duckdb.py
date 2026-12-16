@@ -409,10 +409,28 @@ def test_replace_graph_replaces_the_rows_of_that_path_only(
 def test_load_graph_round_trips_every_field(adapter: DuckDBAdapter) -> None:
     graph = _graph("a.py", "run")
     graph[0][0].parent = "a.py:Owner"
+    graph[0][0].bases = ["Parent", "Mixin"]
+    graph[0][0].return_type = "Base"
+    graph[0][0].returned_classes = ["First", "Second"]
 
     adapter.replace_graph("a.py", *graph)
 
     assert adapter.load_graph() == graph
+
+
+def test_upgrade_preserves_symbols_without_type_information() -> None:
+    with duckdb.connect(":memory:") as con:
+        con.execute(
+            "CREATE TABLE symbols (id TEXT PRIMARY KEY, name TEXT, kind TEXT, "
+            "path TEXT, start_line INTEGER, end_line INTEGER, parent TEXT)"
+        )
+        con.execute(
+            "INSERT INTO symbols VALUES ('f', 'f', 'function', 'a', 1, 2, NULL)"
+        )
+        adapter = DuckDBAdapter(con=con)
+        assert adapter.load_graph()[0] == [
+            Symbol("f", "f", "function", "a", 1, 2, None)
+        ]
 
 
 def test_delete_file_removes_its_graph_rows(adapter: DuckDBAdapter) -> None:
