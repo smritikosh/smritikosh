@@ -10,6 +10,20 @@
     object: (call function: (identifier) @receiver)
     attribute: (identifier) @name)) @call
 
+((assignment
+   left: (attribute
+     object: (identifier) @_self
+     attribute: (identifier) @field)) @binding
+ (#eq? @_self "self"))
+
+((call
+   function: (attribute
+     object: (attribute
+       object: (identifier) @_self
+       attribute: (identifier) @field)
+     attribute: (identifier) @name)) @call
+ (#eq? @_self "self"))
+
 (import_statement name: (dotted_name) @module) @import
 
 (import_statement

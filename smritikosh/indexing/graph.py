@@ -7,7 +7,7 @@ from collections import defaultdict
 from functools import cache
 from importlib import resources
 
-from tree_sitter import Query, QueryCursor
+from tree_sitter import Node, Query, QueryCursor
 from tree_sitter_language_pack import get_language
 
 from smritikosh.engine import sm
@@ -39,9 +39,19 @@ def graph_file(
         return [], [], []
 
     symbols, spans = _symbols(parsed.path, captures)
+    owners = {s.id: s.parent for s in symbols if s.kind == "method"}
+    bindings: dict[tuple[str, str], set[str | None]] = defaultdict(set)
     calls: list[Call] = []
     imports: list[Import] = []
     for _, match in QueryCursor(query).matches(parsed.tree.root_node):
+        if "binding" in match:
+            node = match["binding"][0]
+            scope = _innermost(spans, node.start_byte, node.end_byte)
+            owner = owners.get(scope) if scope else None
+            if owner:
+                field = match["field"][0].text.decode()
+                bindings[owner, field].add(_assigned_type(node))
+            continue
         text = {key: nodes[0].text.decode() for key, nodes in match.items()}
         if "import" in text:
             imports.append(
@@ -53,7 +63,7 @@ def graph_file(
                 )
             )
             continue
-        receiver = text.get("receiver")
+        receiver = f"self.{text['field']}" if "field" in text else text.get("receiver")
         if receiver is None and text["name"] in _BUILTINS:
             continue
         node = match["call"][0]
@@ -69,7 +79,31 @@ def graph_file(
                 line=node.start_point[0] + 1,
             )
         )
+    # Methods can precede __init__. Only normalize an attribute to a class
+    # candidate when every assignment agrees; lookup still has to prove it.
+    for call in calls:
+        if call.receiver and call.receiver.startswith("self."):
+            owner = owners.get(call.scope)
+            field = call.receiver.removeprefix("self.")
+            candidates = bindings.get((owner, field)) if owner else None
+            if candidates and len(candidates) == 1 and None not in candidates:
+                call.receiver = next(iter(candidates))
     return symbols, calls, imports
+
+
+def _assigned_type(assignment: Node) -> str | None:
+    """Recognize self.x = Type(...) and explicitly typed instance fields."""
+    value = assignment.child_by_field_name("right")
+    while value and value.type == "parenthesized_expression":
+        value = value.named_child(0)
+    if value and value.type == "call":
+        constructor = value.child_by_field_name("function")
+        if constructor and constructor.type == "identifier":
+            return constructor.text.decode()
+    annotation = assignment.child_by_field_name("type")
+    if annotation and annotation.text.decode().isidentifier():
+        return annotation.text.decode()
+    return None
 
 
 def _symbols(

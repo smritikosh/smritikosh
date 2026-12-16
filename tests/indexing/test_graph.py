@@ -120,6 +120,95 @@ def test_should_resolve_methods_called_on_a_new_instance() -> None:
     }
 
 
+def test_should_follow_instance_calls_to_an_imported_class() -> None:
+    edges = _edges(
+        {
+            "worker.py": """
+            class Worker:
+                def compute(self): ...
+                def persist(self): ...
+            """,
+            "app.py": """
+            from worker import Worker as Processor
+
+            class Handler:
+                def run(self):
+                    self.worker.compute()
+                    self.worker.persist()
+
+                def __init__(self):
+                    self.worker: Processor = (
+                        Processor()
+                    )
+            """,
+        }
+    )
+
+    assert edges == {
+        ("app.py:Handler.__init__", "worker.py:Worker"),
+        ("app.py:Handler.run", "worker.py:Worker.compute"),
+        ("app.py:Handler.run", "worker.py:Worker.persist"),
+    }
+
+
+def test_should_keep_instance_attributes_local_to_their_class() -> None:
+    edges = _edges(
+        {
+            "a.py": """
+            class Store:
+                def save(self): ...
+
+            class Cache:
+                def save(self): ...
+
+            class First:
+                def __init__(self): self.repo = Store()
+                def run(self): self.repo.save()
+
+            class Second:
+                def __init__(self, cache): self.repo: Cache = cache
+                def run(self): self.repo.save()
+            """
+        }
+    )
+
+    assert edges == {
+        ("a.py:First.__init__", "a.py:Store"),
+        ("a.py:First.run", "a.py:Store.save"),
+        ("a.py:Second.run", "a.py:Cache.save"),
+    }
+
+
+def test_should_not_guess_instance_methods_after_an_ambiguous_assignment() -> None:
+    edges = _edges(
+        {
+            "a.py": """
+            class Store:
+                def save(self): ...
+
+            class Cache:
+                def save(self): ...
+
+            class Handler:
+                def __init__(self):
+                    self.repo = Store()
+                    self.other = Store()
+
+                def replace(self, value):
+                    self.repo = Cache()
+                    self.other = value
+
+                def run(self):
+                    self.repo.save()
+                    self.other.save()
+                    self.unknown.save()
+            """
+        }
+    )
+
+    assert not any(src == "a.py:Handler.run" for src, _ in edges)
+
+
 def test_should_not_guess_methods_on_a_returned_value() -> None:
     edges = _edges(
         {
