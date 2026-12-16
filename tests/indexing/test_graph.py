@@ -316,6 +316,64 @@ def test_chained_calls_follow_self_and_stop_at_unknown_results() -> None:
     }
 
 
+def test_factory_choices_are_possible_not_confirmed() -> None:
+    graph = _graph(
+        "a.py",
+        """
+        class Base:
+            def run(self): ...
+        class A(Base):
+            def run(self): ...
+        class B(Base):
+            def run(self): ...
+        class Other(Base):
+            def run(self): ...
+        class Factory:
+            @staticmethod
+            def make(kind) -> Base | None:
+                match kind:
+                    case 1: return A()
+                    case 2: return B()
+                    case _: return None
+        def main(kind):
+            job = Factory.make(kind)
+            if job:
+                job.run()
+        """,
+    )
+    edges = resolve({"a.py"}, *graph)
+    assert {(e.dst, e.possible) for e in edges if e.src == "a.py:main"} == {
+        ("a.py:Factory.make", False),
+        ("a.py:A.run", True),
+        ("a.py:B.run", True),
+    }
+
+
+def test_factory_can_select_a_class_or_return_a_callable() -> None:
+    graph = _graph(
+        "a.py",
+        """
+        class A:
+            def __call__(self): ...
+        class B:
+            def __call__(self): ...
+        def select(flag):
+            return A if flag else B
+        def make(flag):
+            handler_type = select(flag)
+            return handler_type()
+        def run(flag):
+            handler = make(flag)
+            handler()
+        """,
+    )
+    edges = resolve({"a.py"}, *graph)
+    assert {(e.src, e.dst) for e in edges if e.possible} == {
+        ("a.py:run", "a.py:A.__call__"),
+        ("a.py:run", "a.py:B.__call__"),
+    }
+
+
 def test_should_not_guess_methods_on_a_returned_value() -> None:
     edges = _edges(
         {

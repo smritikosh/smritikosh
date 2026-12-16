@@ -11,7 +11,7 @@ from tree_sitter import Node, Query, QueryCursor
 from tree_sitter_language_pack import get_language
 
 from smritikosh.engine import sm
-from smritikosh.indexing._python_calls import annotation, expression, return_type
+from smritikosh.indexing._python_calls import annotation, expression, return_facts
 from smritikosh.models import Call, Capture, Edge, Import, ParsedFile, Symbol
 
 _KINDS = {
@@ -92,17 +92,22 @@ def graph_file(
         scope = _innermost(spans, node.start_byte, node.end_byte)
         if scope is None:
             continue
+        name = text["name"]
         if receiver:
             root, dot, rest = receiver.partition(".")
             end, value = locals_by_scope.get((scope, root), (0, None))
             if end <= node.start_byte and value:
                 receiver = value + dot + rest
+        else:
+            end, value = locals_by_scope.get((scope, name), (0, None))
+            if end <= node.start_byte and value and value.endswith("()"):
+                receiver, name = value, "__call__"
         calls.append(
             Call(
                 path=parsed.path,
                 scope=scope,
                 receiver=receiver,
-                name=text["name"],
+                name=name,
                 line=match["name"][0].start_point[0] + 1,
             )
         )
@@ -115,6 +120,14 @@ def graph_file(
             candidates = bindings.get((owner, field)) if owner else None
             if candidates and len(candidates) == 1 and None not in candidates:
                 call.receiver = next(iter(candidates)) + dot + rest
+    for symbol in symbols:
+        # A factory can instantiate a class chosen by a separate selector:
+        # `cls_to_use = Factory.select(...); return cls_to_use(...)`.
+        for pos, product in enumerate(symbol.returned_classes):
+            name = product.removesuffix("()")
+            _, binding = locals_by_scope.get((symbol.id, name), (0, None))
+            if binding and binding.endswith("()"):
+                symbol.returned_classes[pos] = binding + product[len(name) :]
     return symbols, calls, imports
 
 
@@ -164,6 +177,7 @@ def _symbols(
                     for base in arguments.named_children
                     if base.type not in ("keyword_argument", "comment")
                 ]
+        hint, products = return_facts(definition) if kind != "class" else (None, [])
         symbols.append(
             Symbol(
                 id=symbol_id,
@@ -174,7 +188,8 @@ def _symbols(
                 end_line=node.end_point[0] + 1,
                 parent=parent,
                 bases=bases,
-                return_type=return_type(definition) if kind != "class" else None,
+                return_type=hint,
+                returned_classes=products,
             )
         )
     return symbols, spans
@@ -204,6 +219,14 @@ def resolve(
     index = _Index(paths, symbols, imports)
     edges: list[Edge] = []
     for call in calls:
+        products = index.products(call)
+        if products:
+            targets = {index._method(owner, call.name) for owner in products}
+            for dst in sorted(t for t in targets if t):
+                edges.append(
+                    Edge(call.scope, dst, call.path, call.line, len(products) > 1)
+                )
+            continue
         target = index.target(call)
         if target is not None:
             edges.append(Edge(call.scope, target, call.path, call.line))
@@ -218,13 +241,11 @@ class _Index:
     def __init__(
         self, paths: set[str], symbols: list[Symbol], imports: list[Import]
     ) -> None:
-        self.kind: dict[str, str] = {}
         self.symbols = {s.id: s for s in symbols}
         self.parent: dict[str, str | None] = {}
         self.in_file: dict[tuple[str, str], list[str]] = defaultdict(list)
         self.members: dict[tuple[str, str], list[str]] = defaultdict(list)
         for s in symbols:
-            self.kind[s.id] = s.kind
             self.parent[s.id] = s.parent
             if s.parent is None:
                 self.in_file[(s.path, s.name)].append(s.id)
@@ -290,6 +311,38 @@ class _Index:
             if matches:
                 return _one(matches)
         return None
+
+    def _producer(self, path: str, scope: str, expr: str) -> Symbol | None:
+        receiver, _, name = expr.removesuffix("()").rpartition(".")
+        target = self.target(Call(path, scope, receiver or None, name, 0))
+        return self.symbols.get(target) if target else None
+
+    def products(self, call: Call) -> set[str]:
+        """Only follow explicit constructor alternatives, never all subclasses."""
+        if not call.receiver or not call.receiver.endswith("()"):
+            return set()
+        factory = self._producer(call.path, call.scope, call.receiver)
+        if not factory or not factory.returned_classes:
+            return set()
+        owners: set[str] = set()
+        for product in factory.returned_classes:
+            if not product.endswith("()"):
+                return set()
+            if product.endswith("()()"):
+                selector = self._producer(factory.path, factory.id, product[:-2])
+                if not selector or not selector.returned_classes:
+                    return set()
+                names = selector.returned_classes
+                path = selector.path
+            else:
+                names = [product[:-2]]
+                path = factory.path
+            for name in names:
+                owner = self.lookup(path, name)
+                if owner not in self.bases:
+                    return set()
+                owners.add(owner)
+        return owners
 
     def _result(self, target: str, owner: str | None) -> str | None:
         symbol = self.symbols[target]

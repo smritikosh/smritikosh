@@ -50,17 +50,31 @@ def returns(function: Node) -> Iterator[Node]:
             stack.extend(reversed(node.named_children))
 
 
+def _alternatives(value: Node) -> Iterator[Node]:
+    if value.type == "parenthesized_expression" and value.named_child_count:
+        yield from _alternatives(value.named_child(0))
+    elif value.type == "conditional_expression":
+        yield from _alternatives(value.named_children[0])
+        yield from _alternatives(value.named_children[-1])
+    elif value.type != "none":
+        yield value
+
+
 @sm.tracked
-def return_type(function: Node) -> str | None:
-    """Only infer an unannotated fluent method if it always returns self."""
+def return_facts(function: Node) -> tuple[str | None, list[str]]:
+    """Keep class selectors (A) distinct from factory products (A())."""
     hint = annotation(function.child_by_field_name("return_type"))
-    if hint:
-        return hint
-    values = {
-        expression(node.named_child(0)) if node.named_child_count else None
+    values = [
+        expression(value)
         for node in returns(function)
-    }
-    return "Self" if values == {"self"} else None
+        if node.named_child_count
+        for value in _alternatives(node.named_child(0))
+    ]
+    if values and all(v == "self" for v in values):
+        return hint or "Self", []
+    if not all(v and v.removesuffix("()").isidentifier() for v in values):
+        return hint, []
+    return hint, sorted({v for v in values if v})
 
 
 @sm.tracked
