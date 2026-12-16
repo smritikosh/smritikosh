@@ -522,6 +522,52 @@ def test_loop_types_do_not_leak_between_loops() -> None:
     }
 
 
+def test_module_instances_resolve_locally_and_through_import_aliases() -> None:
+    edges = _edges(
+        {
+            "recorders.py": "class Recorder:\n    def count(self): ...",
+            "metrics.py": """
+            from recorders import Recorder as R
+            metrics: Final[R] = R()
+            def local(): metrics.count()
+            """,
+            "client.py": """
+            import metrics as stats
+            from metrics import metrics as recorder
+            def send(): recorder.count()
+            def receive(): stats.metrics.count()
+            def shadow(recorder): recorder.count()
+            def replace():
+                recorder = None
+                recorder.count()
+            """,
+        }
+    )
+    assert edges == {
+        (src, "recorders.py:Recorder.count")
+        for src in ("metrics.py:local", "client.py:send", "client.py:receive")
+    }
+
+
+def test_module_instances_require_unambiguous_class_bindings() -> None:
+    edges = _edges(
+        {
+            "app.py": """
+            class Repo:
+                def save(self): ...
+            client = Repo()
+            client = unknown
+            def build(): ...
+            other = build()
+            def run():
+                client.save()
+                other.save()
+            """
+        }
+    )
+    assert not edges
+
+
 def test_should_follow_from_imports() -> None:
     edges = _edges(
         {

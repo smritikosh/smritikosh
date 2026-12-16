@@ -11,6 +11,8 @@
     attribute: (identifier) @name)) @call
 
 (assignment left: (identifier) @local) @binding
+(parameters (identifier) @local @binding)
+(default_parameter name: (identifier) @local) @binding
 (typed_parameter (identifier) @local) @binding
 (typed_default_parameter name: (identifier) @local) @binding
 (for_statement left: (identifier) @item right: (_) @iterable body: (block) @loop)
@@ -21,13 +23,10 @@
      attribute: (identifier) @field)) @binding
  (#eq? @_self "self"))
 
-((call
-   function: (attribute
-     object: (attribute
-       object: (identifier) @_self
-       attribute: (identifier) @field)
-     attribute: (identifier) @name)) @call
- (#eq? @_self "self"))
+(call
+  function: (attribute
+    object: (attribute object: (identifier)) @result
+    attribute: (identifier) @name)) @call
 
 (import_statement name: (dotted_name) @module) @import
 

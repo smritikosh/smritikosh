@@ -505,6 +505,17 @@ def test_build_index_re_resolves_calls_from_unchanged_files(tmp_path: Path) -> N
     assert _edges(con) == set()
 
 
+def test_incremental_index_rebinds_imported_instances(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text("from lib import repo\ndef run(): repo.save()\n")
+    classes = "class A:\n    def save(self): ...\nclass B:\n    def save(self): ...\n"
+    with duckdb.connect(":memory:") as con:
+        storage = DuckDBAdapter(con=con)
+        for kind in ("A", "B"):
+            (tmp_path / "lib.py").write_text(classes + f"repo = {kind}()\n")
+            build_index(str(tmp_path), embedder=_Embedder(), storage=storage)
+            assert _edges(con) == {("app.py:run", f"lib.py:{kind}.save")}
+
+
 def test_incremental_index_drops_ignored_copy_and_restores_call(tmp_path: Path) -> None:
     (tmp_path / "lib.py").write_text("def helper(): pass\n")
     (tmp_path / "app.py").write_text("from lib import helper\ndef run(): helper()\n")

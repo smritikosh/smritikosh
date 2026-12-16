@@ -50,6 +50,7 @@ def graph_file(
     locals_by_scope: dict[tuple[str, str], tuple[int, str | None]] = {}
     elements: dict[tuple[str, str], str] = {}
     loop_ends: dict[tuple[str, str], int] = {}
+    globals_by_name: dict[str, Node | None] = {}
     calls: list[Call] = []
     imports: list[Import] = []
     for _, match in QueryCursor(query).matches(parsed.tree.root_node):
@@ -70,6 +71,13 @@ def graph_file(
             node = match["binding"][0]
             scope = _innermost(spans, node.start_byte, node.end_byte)
             if scope is None:
+                if "local" in match and node.type == "assignment":
+                    name = match["local"][0].text.decode()
+                    # A conditional or repeated write is not a stable singleton.
+                    top_level = node.parent == parsed.tree.root_node
+                    globals_by_name[name] = (
+                        node if top_level and name not in globals_by_name else None
+                    )
                 continue
             value = _assigned_type(node)
             rhs = node.child_by_field_name("right")
@@ -108,7 +116,7 @@ def graph_file(
                 )
             )
             continue
-        receiver = f"self.{text['field']}" if "field" in text else text.get("receiver")
+        receiver = text.get("receiver")
         if "result" in match:
             receiver = expression(match["result"][0])
             if not receiver:
@@ -127,6 +135,9 @@ def graph_file(
             inside = key not in loop_ends or node.end_byte <= loop_ends[key]
             if inside and end <= node.start_byte and value:
                 receiver = value + dot + rest
+            elif key in locals_by_scope:
+                # A local of unknown type still shadows a same-named global.
+                receiver = f"<local>.{receiver}"
         else:
             end, value = locals_by_scope.get((scope, name), (0, None))
             if end <= node.start_byte and value and value.endswith("()"):
@@ -157,7 +168,40 @@ def graph_file(
             _, binding = locals_by_scope.get((symbol.id, name), (0, None))
             if binding and binding.endswith("()"):
                 symbol.returned_classes[pos] = binding + product[len(name) :]
+    symbols.extend(_instances(parsed.path, globals_by_name, symbols))
     return symbols, calls, imports
+
+
+@sm.tracked
+def _instances(
+    path: str, assignments: dict[str, Node | None], symbols: list[Symbol]
+) -> list[Symbol]:
+    """Persist bindings in their own module so unchanged importers can re-resolve."""
+    defined = {s.name for s in symbols if s.parent is None}
+    instances = []
+    for name, node in assignments.items():
+        if node is None or name in defined:
+            continue
+        if not node.child_by_field_name("right"):
+            continue
+        value = annotation(node.child_by_field_name("type")) or _assigned_type(node)
+        if not value or not all(
+            part.isidentifier() for part in value.removesuffix("()").split(".")
+        ):
+            continue
+        instances.append(
+            Symbol(
+                id=f"{path}:{name}",
+                name=name,
+                kind="instance",
+                path=path,
+                start_line=node.start_point[0] + 1,
+                end_line=node.end_point[0] + 1,
+                parent=None,
+                return_type=value.removesuffix("()"),
+            )
+        )
+    return instances
 
 
 @sm.tracked
@@ -384,9 +428,25 @@ class _Index:
             return self.lookup(symbol.path, symbol.return_type)
         return None
 
+    def _instance_owner(self, target: str) -> str | None:
+        symbol = self.symbols[target]
+        binding = symbol.return_type
+        if not binding:
+            return None
+        if "." in binding:
+            prefix, _, name = binding.rpartition(".")
+            module = self.module_of(symbol.path, prefix)
+            if not module:
+                return None
+            return _one(self.in_file.get((module, name), []))
+        return self.lookup(symbol.path, binding)
+
     def target(self, call: Call) -> str | None:
         if call.receiver is None:
-            return self.lookup(call.path, call.name)
+            target = self.lookup(call.path, call.name)
+            if target and self.symbols[target].kind == "instance":
+                return None
+            return target
         root, *steps = call.receiver.split(".")
         skip = root == "super()"
         if root in ("self", "cls") or skip:
@@ -398,14 +458,18 @@ class _Index:
             module = self.module_of(call.path, root)
             if module is not None:
                 if not steps:
-                    return _one(self.in_file.get((module, call.name), []))
+                    target = _one(self.in_file.get((module, call.name), []))
+                    if target and self.symbols[target].kind == "instance":
+                        return None
+                    return target
                 first = steps.pop(0)
-                if not first.endswith("()"):
-                    return None
-                target = _one(self.in_file.get((module, first[:-2]), []))
-                owner = self._result(target, None) if target else None
+                owner = _one(self.in_file.get((module, first.removesuffix("()")), []))
+                if owner and first.endswith("()"):
+                    owner = self._result(owner, None)
             else:
                 owner = self.lookup(call.path, root)
+            if owner and self.symbols[owner].kind == "instance":
+                owner = self._instance_owner(owner)
         for step in steps:
             if owner not in self.bases or not step.endswith("()"):
                 return None
