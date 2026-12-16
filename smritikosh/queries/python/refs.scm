@@ -7,7 +7,26 @@
 
 (call
   function: (attribute
-    object: (call function: (identifier) @receiver)
+    object: [(call) (parenthesized_expression)] @result
+    attribute: (identifier) @name)) @call
+
+(assignment left: (identifier) @local) @binding
+(assignment left: [(pattern_list) (tuple_pattern) (list_pattern)] @targets) @unpack
+(parameters (identifier) @local @binding)
+(default_parameter name: (identifier) @local) @binding
+(typed_parameter (identifier) @local) @binding
+(typed_default_parameter name: (identifier) @local) @binding
+(for_statement left: (identifier) @item right: (_) @iterable body: (block) @loop)
+
+((assignment
+   left: (attribute
+     object: (identifier) @_self
+     attribute: (identifier) @field)) @binding
+ (#eq? @_self "self"))
+
+(call
+  function: (attribute
+    object: (attribute object: (identifier)) @result
     attribute: (identifier) @name)) @call
 
 (import_statement name: (dotted_name) @module) @import

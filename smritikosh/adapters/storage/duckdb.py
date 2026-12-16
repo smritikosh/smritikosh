@@ -9,7 +9,7 @@ from dataclasses import astuple
 import duckdb
 
 from smritikosh.constants import DEFAULT_DB_PATH
-from smritikosh.models import Call, Chunk, Edge, Import, SourceFile, Symbol
+from smritikosh.models import Call, CallSite, Chunk, Edge, Import, SourceFile, Symbol
 from smritikosh.ports.storage import StorageAdapter
 
 __all__ = ["DuckDBAdapter"]
@@ -72,6 +72,17 @@ class DuckDBAdapter(StorageAdapter):
             )
             """
         )
+        # Upgrade existing graphs without dropping their chunks or vectors.
+        self.con.execute(
+            "ALTER TABLE symbols ADD COLUMN IF NOT EXISTS bases TEXT[] DEFAULT []"
+        )
+        self.con.execute(
+            "ALTER TABLE symbols ADD COLUMN IF NOT EXISTS return_type TEXT"
+        )
+        self.con.execute(
+            "ALTER TABLE symbols ADD COLUMN IF NOT EXISTS "
+            "returned_classes TEXT[] DEFAULT []"
+        )
         self.con.execute(
             """
             CREATE TABLE IF NOT EXISTS calls (
@@ -80,6 +91,20 @@ class DuckDBAdapter(StorageAdapter):
                 receiver TEXT,
                 name     TEXT NOT NULL,
                 line     INTEGER NOT NULL
+            )
+            """
+        )
+        self.con.execute(
+            "ALTER TABLE calls ADD COLUMN IF NOT EXISTS col INTEGER DEFAULT 0"
+        )
+        self.con.execute(
+            "ALTER TABLE calls ADD COLUMN IF NOT EXISTS display TEXT DEFAULT ''"
+        )
+        self.con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS call_sites (
+                caller TEXT, line INTEGER, col INTEGER, name TEXT,
+                status TEXT, reason TEXT, targets TEXT[]
             )
             """
         )
@@ -102,6 +127,10 @@ class DuckDBAdapter(StorageAdapter):
                 line INTEGER NOT NULL
             )
             """
+        )
+        # Keep speculative dispatch out of existing readers and direct SQL queries.
+        self.con.execute(
+            "CREATE TABLE IF NOT EXISTS possible_edges AS SELECT * FROM edges LIMIT 0"
         )
 
     # ------------------------------------------------------------------ nodes
@@ -241,12 +270,12 @@ class DuckDBAdapter(StorageAdapter):
                 self.con.execute(f"DELETE FROM {table} WHERE path = ?", [path])  # noqa: S608
             if symbols:
                 self.con.executemany(
-                    "INSERT INTO symbols VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO symbols VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     [astuple(s) for s in symbols],
                 )
             if calls:
                 self.con.executemany(
-                    "INSERT INTO calls VALUES (?, ?, ?, ?, ?)",
+                    "INSERT INTO calls VALUES (?, ?, ?, ?, ?, ?, ?)",
                     [astuple(c) for c in calls],
                 )
             if imports:
@@ -269,15 +298,29 @@ class DuckDBAdapter(StorageAdapter):
     def _rows(self, table: str) -> list[tuple]:
         return self.con.execute(f"SELECT * FROM {table}").fetchall()  # noqa: S608
 
-    def replace_edges(self, edges: list[Edge]) -> None:
+    def replace_edges(
+        self, edges: list[Edge], *, sites: list[CallSite] | None = None
+    ) -> None:
         self.con.begin()
         try:
-            self.con.execute("DELETE FROM edges")
-            if edges:
+            self.con.execute("DELETE FROM call_sites")
+            if sites:
                 self.con.executemany(
-                    "INSERT INTO edges VALUES (?, ?, ?, ?)",
-                    [astuple(e) for e in edges],
+                    "INSERT INTO call_sites VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    [astuple(site) for site in sites],
                 )
+            for possible, table in ((False, "edges"), (True, "possible_edges")):
+                self.con.execute(f"DELETE FROM {table}")  # noqa: S608
+                rows = [
+                    (e.src, e.dst, e.path, e.line)
+                    for e in edges
+                    if e.possible == possible
+                ]
+                if rows:
+                    self.con.executemany(
+                        f"INSERT INTO {table} VALUES (?, ?, ?, ?)",
+                        rows,  # noqa: S608
+                    )
             self.con.commit()
         except Exception:
             self.con.rollback()
@@ -307,7 +350,13 @@ class DuckDBAdapter(StorageAdapter):
         """Remove all indexed source nodes and the call graph."""
         self.con.begin()
         try:
-            for table in ("nodes", *_GRAPH_TABLES, "edges"):
+            for table in (
+                "nodes",
+                *_GRAPH_TABLES,
+                "edges",
+                "possible_edges",
+                "call_sites",
+            ):
                 self.con.execute(f"DELETE FROM {table}")  # noqa: S608
             self.con.commit()
         except Exception:
