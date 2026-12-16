@@ -142,8 +142,9 @@ class SourceReader(ABC):
         direction: Literal["in", "out"] = "in",
         depth: int = 1,
         limit: int = 200,
+        include_possible: bool = False,
     ) -> list[ImpactRow]:
-        """Walk call edges into (callers) or out of (callees) a symbol."""
+        """Walk call edges, optionally including paths through factory choices."""
 
     @abstractmethod
     def unresolved_calls(self, symbol_id: str) -> int:

@@ -489,24 +489,31 @@ class DuckDBSourceReader(SourceReader):
         direction: Literal["in", "out"] = "in",
         depth: int = 1,
         limit: int = 200,
+        include_possible: bool = False,
     ) -> list[ImpactRow]:
         self._validate_limit(limit)
         neighbour, anchor = ("src", "dst") if direction == "in" else ("dst", "src")
+        links = "SELECT *, false AS possible FROM edges"
+        if include_possible:
+            links += " UNION ALL SELECT *, true FROM possible_edges"
         rows = self._graph_query(
             f"""
-            WITH RECURSIVE walk(depth, symbol, path, line) AS (
-                SELECT 1, {neighbour}, path, line FROM edges WHERE {anchor} = $symbol
+            WITH RECURSIVE links AS ({links}),
+            walk(depth, symbol, path, line, possible) AS (
+                SELECT 1, {neighbour}, path, line, possible
+                FROM links WHERE {anchor} = $symbol
                 UNION
-                SELECT walk.depth + 1, e.{neighbour}, e.path, e.line
-                FROM walk JOIN edges AS e ON e.{anchor} = walk.symbol
+                SELECT walk.depth + 1, e.{neighbour}, e.path, e.line,
+                       walk.possible OR e.possible
+                FROM walk JOIN links AS e ON e.{anchor} = walk.symbol
                 WHERE walk.depth < $depth
             )
             SELECT min(walk.depth), walk.symbol, walk.path,
                    list_sort(list_distinct(list(walk.line))),
-                   s.start_line, s.end_line
+                   s.start_line, s.end_line, walk.possible
             FROM walk JOIN symbols AS s ON s.id = walk.symbol
-            GROUP BY walk.symbol, walk.path, s.start_line, s.end_line
-            ORDER BY 1, 3, 2
+            GROUP BY walk.symbol, walk.path, s.start_line, s.end_line, walk.possible
+            ORDER BY 1, 7, 3, 2
             LIMIT $limit
             """,  # noqa: S608
             {"symbol": symbol_id, "depth": depth, "limit": limit},
@@ -519,6 +526,7 @@ class DuckDBSourceReader(SourceReader):
                 call_lines=tuple(row[3]),
                 start_line=row[4],
                 end_line=row[5],
+                possible=row[6],
             )
             for row in rows
         ]

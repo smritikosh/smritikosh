@@ -33,6 +33,13 @@ FILES = {
     ),
     "app/api.py": "from app.service import run\n\n\ndef handle():\n    run()\n",
     "app/loop.py": "def ping():\n    pong()\n\n\ndef pong():\n    ping()\n",
+    "app/jobs.py": (
+        "def finish(): pass\n"
+        "class First:\n    def start(self): finish()\n"
+        "class Second:\n    def start(self): pass\n"
+        "def choose(flag): return First() if flag else Second()\n"
+        "def begin(flag): choose(flag).start()\n"
+    ),
 }
 
 
@@ -120,6 +127,26 @@ def test_stops_walking_a_cycle(reader: DuckDBSourceReader) -> None:
     assert [(r.depth, r.symbol) for r in rows] == [
         (1, "app/loop.py:pong"),
         (2, "app/loop.py:ping"),
+    ]
+
+
+def test_factory_uncertainty_propagates_in_both_directions(
+    reader: DuckDBSourceReader,
+) -> None:
+    start = "app/jobs.py:begin"
+    assert [r.symbol for r in reader.impact(start, direction="out")] == [
+        "app/jobs.py:choose"
+    ]
+    rows = reader.impact(start, direction="out", depth=2, include_possible=True)
+    assert {(r.symbol, r.depth) for r in rows if r.possible} == {
+        ("app/jobs.py:First.start", 1),
+        ("app/jobs.py:Second.start", 1),
+        ("app/jobs.py:finish", 2),
+    }
+    callers = reader.impact("app/jobs.py:finish", depth=2, include_possible=True)
+    assert [(r.symbol, r.possible) for r in callers] == [
+        ("app/jobs.py:First.start", False),
+        (start, True),
     ]
 
 
