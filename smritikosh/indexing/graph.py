@@ -50,15 +50,20 @@ def graph_file(
             scope = _innermost(spans, node.start_byte, node.end_byte)
             if scope is None:
                 continue
+            value = _assigned_type(node)
+            rhs = node.child_by_field_name("right")
+            if value is None and rhs and rhs.type == "identifier":
+                _, value = locals_by_scope.get((scope, rhs.text.decode()), (0, None))
             if "local" in match:
                 key = (scope, match["local"][0].text.decode())
-                value = _assigned_type(node)
+                if key[1] in ("self", "cls"):
+                    continue
                 if key in locals_by_scope and locals_by_scope[key][1] != value:
                     value = None  # Branches or reassignments disagree.
                 locals_by_scope[key] = (node.end_byte, value)
             elif owner := owners.get(scope):
                 field = match["field"][0].text.decode()
-                bindings[owner, field].add(_assigned_type(node))
+                bindings[owner, field].add(value)
             continue
         text = {key: nodes[0].text.decode() for key, nodes in match.items()}
         if "import" in text:
@@ -103,8 +108,33 @@ def graph_file(
     return symbols, calls, imports
 
 
+@sm.tracked
+def _annotation(node: Node | None) -> str | None:
+    """Unwrap type hints with a single non-null receiver, never containers."""
+    if node is None:
+        return None
+    text = "".join(node.text.decode().split())
+    while text:
+        text = text.strip("\"'").removeprefix("typing.")
+        if text.isidentifier():
+            return text
+        outer, _, inner = text.partition("[")
+        if outer in ("Final", "Optional") and inner.endswith("]"):
+            text = inner[:-1]
+        elif text.endswith("|None"):
+            text = text[:-5]
+        elif text.startswith("None|"):
+            text = text[5:]
+        elif outer == "Union" and inner.endswith("]"):
+            text = inner[:-1].removesuffix(",None").removeprefix("None,")
+        else:
+            return None
+    return None
+
+
+@sm.tracked
 def _assigned_type(assignment: Node) -> str | None:
-    """Recognize self.x = Type(...) and explicitly typed instance fields."""
+    """Recognize constructors, type-annotated assignments and parameters."""
     value = assignment.child_by_field_name("right")
     while value and value.type == "parenthesized_expression":
         value = value.named_child(0)
@@ -112,10 +142,7 @@ def _assigned_type(assignment: Node) -> str | None:
         constructor = value.child_by_field_name("function")
         if constructor and constructor.type == "identifier":
             return constructor.text.decode()
-    annotation = assignment.child_by_field_name("type")
-    if annotation and annotation.text.decode().isidentifier():
-        return annotation.text.decode()
-    return None
+    return _annotation(assignment.child_by_field_name("type"))
 
 
 @sm.tracked

@@ -315,6 +315,31 @@ def test_local_instances_are_scoped_and_require_a_known_assignment() -> None:
     }
 
 
+def test_typed_receivers_follow_injection_but_not_containers_or_unions() -> None:
+    edges = _edges(
+        {
+            "app.py": """
+            class Repo:
+                def save(self): ...
+            class Handler:
+                def __init__(self: Self, db: Optional[Repo], cache):
+                    self.db = db
+                    self.cache: Final[Repo] = cache
+                def store(self: Self): self.db.save()
+                def cache_result(self): self.cache.save()
+            def run(db: Repo | None = None): db.save()
+            def other(db: typing.Optional["Repo"]): db.save()
+            def ambiguous(db: Repo | Handler): db.save()
+            def unsupported(db: list[Repo]): db.save()
+            """
+        }
+    )
+    assert edges == {
+        (f"app.py:{src}", "app.py:Repo.save")
+        for src in ("Handler.store", "Handler.cache_result", "run", "other")
+    }
+
+
 def test_should_not_guess_the_target_of_an_untyped_receiver() -> None:
     edges = _edges(
         {

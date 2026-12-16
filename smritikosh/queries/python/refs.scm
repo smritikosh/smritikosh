@@ -11,6 +11,8 @@
     attribute: (identifier) @name)) @call
 
 (assignment left: (identifier) @local) @binding
+(typed_parameter (identifier) @local) @binding
+(typed_default_parameter name: (identifier) @local) @binding
 
 ((assignment
    left: (attribute
