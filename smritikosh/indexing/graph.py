@@ -106,6 +106,7 @@ def _assigned_type(assignment: Node) -> str | None:
     return None
 
 
+@sm.tracked
 def _symbols(
     path: str, captures: list[Capture]
 ) -> tuple[list[Symbol], list[tuple[int, int, str]]]:
@@ -128,8 +129,16 @@ def _symbols(
         qualnames[symbol_id] = qualname
         span = (node.start_byte, node.end_byte, symbol_id)
         spans.append(span)
+        bases = []
         if kind == "class":
             classes.append(span)
+            arguments = node.child_by_field_name("superclasses")
+            if arguments:
+                bases = [
+                    base.text.decode()
+                    for base in arguments.named_children
+                    if base.type not in ("keyword_argument", "comment")
+                ]
         symbols.append(
             Symbol(
                 id=symbol_id,
@@ -139,6 +148,7 @@ def _symbols(
                 start_line=node.start_point[0] + 1,
                 end_line=node.end_point[0] + 1,
                 parent=parent,
+                bases=bases,
             )
         )
     return symbols, spans
@@ -209,10 +219,57 @@ class _Index:
             else:
                 self.from_imports[(i.path, i.alias or i.name)] = (i.module, i.name)
 
+        self.bases = {
+            s.id: [self.lookup(s.path, name) for name in s.bases]
+            for s in symbols
+            if s.kind == "class"
+        }
+        self.orders: dict[str, list[str] | None] = {}
+
+    def _mro(self, owner: str) -> list[str] | None:
+        """C3 lookup order. Unknown bases block lookup beyond them."""
+        if owner in self.orders:
+            return self.orders[owner]
+        self.orders[owner] = None  # A cycle or inconsistent hierarchy stays unknown.
+        parents = [base or "" for base in self.bases[owner]]
+        sequences = []
+        for base in parents:
+            order = self._mro(base) if base in self.bases else [base]
+            if order is None:
+                return None
+            sequences.append(order.copy())
+        sequences.append(parents)
+        result = [owner]
+        while any(sequences):
+            tails = {item for seq in sequences for item in seq[1:]}
+            head = next(
+                (seq[0] for seq in sequences if seq and seq[0] not in tails), None
+            )
+            if head is None:
+                return None
+            result.append(head)
+            for seq in sequences:
+                if seq and seq[0] == head:
+                    seq.pop(0)
+        self.orders[owner] = result
+        return result
+
+    def _method(self, owner: str, name: str, *, skip_owner: bool = False) -> str | None:
+        order = self._mro(owner) or [owner]
+        for base in order[1:] if skip_owner else order:
+            if base not in self.bases:
+                return None
+            matches = self.members.get((base, name))
+            if matches:
+                return _one(matches)
+        return None
+
     def target(self, call: Call) -> str | None:
-        if call.receiver in ("self", "cls"):
+        if call.receiver in ("self", "cls", "super"):
             owner = self.parent.get(call.scope)
-            return _one(self.members.get((owner, call.name), [])) if owner else None
+            if owner is None:
+                return None
+            return self._method(owner, call.name, skip_owner=call.receiver == "super")
         if call.receiver is None:
             return self.lookup(call.path, call.name)
         module = self.module_of(call.path, call.receiver)
@@ -220,7 +277,7 @@ class _Index:
             return _one(self.in_file.get((module, call.name), []))
         owner = self.lookup(call.path, call.receiver)
         if owner is not None and self.kind[owner] == "class":
-            return _one(self.members.get((owner, call.name), []))
+            return self._method(owner, call.name)
         return None
 
     def lookup(self, path: str, name: str) -> str | None:

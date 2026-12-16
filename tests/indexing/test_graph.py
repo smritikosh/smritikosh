@@ -120,6 +120,60 @@ def test_should_resolve_methods_called_on_a_new_instance() -> None:
     }
 
 
+def test_should_follow_inherited_methods_and_super_in_python_order() -> None:
+    edges = _edges(
+        {
+            "base.py": """
+            class Root:
+                def __init__(self): ...
+                def save(self): ...
+            """,
+            "app.py": """
+            from base import Root as Parent
+            class Left(Parent): pass
+            class Right(Parent):
+                def save(self): ...
+            class Child(Left, Right):
+                def __init__(self): super().__init__()
+                def run(self): self.save()
+                @classmethod
+                def build(cls): cls.save()
+            class Override(Child):
+                def save(self): super().save()
+                def run(self): self.save()
+            def go(): Child().save()
+            """,
+        }
+    )
+    assert edges == {
+        ("app.py:Child.__init__", "base.py:Root.__init__"),
+        ("app.py:Child.run", "app.py:Right.save"),
+        ("app.py:Child.build", "app.py:Right.save"),
+        ("app.py:Override.save", "app.py:Right.save"),
+        ("app.py:Override.run", "app.py:Override.save"),
+        ("app.py:go", "app.py:Child"),
+        ("app.py:go", "app.py:Right.save"),
+    }
+
+
+def test_should_not_guess_through_unknown_bases_or_cycles() -> None:
+    edges = _edges(
+        {
+            "a.py": """
+            class Base:
+                def save(self): ...
+            class Child(External, Base):
+                def run(self): self.save()
+            class A(B):
+                def run(self): self.save()
+            class B(A):
+                def save(self): ...
+            """
+        }
+    )
+    assert not edges
+
+
 def test_should_follow_instance_calls_to_an_imported_class() -> None:
     edges = _edges(
         {
