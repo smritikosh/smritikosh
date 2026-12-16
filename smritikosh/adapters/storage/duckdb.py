@@ -114,6 +114,10 @@ class DuckDBAdapter(StorageAdapter):
             )
             """
         )
+        # Keep speculative dispatch out of existing readers and direct SQL queries.
+        self.con.execute(
+            "CREATE TABLE IF NOT EXISTS possible_edges AS SELECT * FROM edges LIMIT 0"
+        )
 
     # ------------------------------------------------------------------ nodes
 
@@ -283,12 +287,18 @@ class DuckDBAdapter(StorageAdapter):
     def replace_edges(self, edges: list[Edge]) -> None:
         self.con.begin()
         try:
-            self.con.execute("DELETE FROM edges")
-            if edges:
-                self.con.executemany(
-                    "INSERT INTO edges VALUES (?, ?, ?, ?)",
-                    [astuple(e) for e in edges],
-                )
+            for possible, table in ((False, "edges"), (True, "possible_edges")):
+                self.con.execute(f"DELETE FROM {table}")  # noqa: S608
+                rows = [
+                    (e.src, e.dst, e.path, e.line)
+                    for e in edges
+                    if e.possible == possible
+                ]
+                if rows:
+                    self.con.executemany(
+                        f"INSERT INTO {table} VALUES (?, ?, ?, ?)",
+                        rows,  # noqa: S608
+                    )
             self.con.commit()
         except Exception:
             self.con.rollback()
@@ -318,7 +328,7 @@ class DuckDBAdapter(StorageAdapter):
         """Remove all indexed source nodes and the call graph."""
         self.con.begin()
         try:
-            for table in ("nodes", *_GRAPH_TABLES, "edges"):
+            for table in ("nodes", *_GRAPH_TABLES, "edges", "possible_edges"):
                 self.con.execute(f"DELETE FROM {table}")  # noqa: S608
             self.con.commit()
         except Exception:

@@ -453,6 +453,20 @@ def test_replace_edges_drops_the_previous_set(adapter: DuckDBAdapter) -> None:
     assert adapter.con.execute("SELECT dst FROM edges").fetchall() == [("b.py:new",)]
 
 
+def test_possible_edges_never_leak_into_confirmed_edges(adapter: DuckDBAdapter) -> None:
+    candidate = Edge("a:run", "b:Repo.save", "a", 2, possible=True)
+    adapter.replace_edges([candidate])
+    assert adapter.con.execute("SELECT * FROM edges").fetchall() == []
+    assert adapter.con.execute("SELECT dst FROM possible_edges").fetchall() == [
+        ("b:Repo.save",)
+    ]
+    adapter.replace_edges([])
+    assert adapter.con.execute("SELECT * FROM possible_edges").fetchall() == []
+    adapter.replace_edges([candidate])
+    adapter.clear_nodes()
+    assert adapter.con.execute("SELECT * FROM possible_edges").fetchall() == []
+
+
 def test_clear_nodes_empties_the_call_graph(adapter: DuckDBAdapter) -> None:
     adapter.replace_graph("a.py", *_graph("a.py", "run"))
     adapter.replace_edges([Edge("a.py:run", "b.py:helper", "a.py", 2)])

@@ -67,6 +67,7 @@ class Edge:
     dst: str
     path: str
     line: int
+    possible: bool = False
 
 
 @dataclass
