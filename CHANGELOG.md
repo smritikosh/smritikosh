@@ -20,6 +20,11 @@ heading is renamed to the version and a fresh `Unreleased` opens above it.
   `smritikosh uninstall` removes it. It writes `AGENTS.md`, a Cursor rule at
   `.cursor/rules/smritikosh.mdc`, and a `CLAUDE.md` block.
 
+### Fixed
+
+- Indexing no longer descends into directories excluded by the repository's
+  root `.gitignore`. A normal re-index removes previously indexed copies.
+
 ## [1.0.1] - 2026-11-18
 
 ### Fixed
