@@ -7,10 +7,11 @@
 
 (call
   function: (attribute
-    object: (call) @result
+    object: [(call) (parenthesized_expression)] @result
     attribute: (identifier) @name)) @call
 
 (assignment left: (identifier) @local) @binding
+(assignment left: [(pattern_list) (tuple_pattern) (list_pattern)] @targets) @unpack
 (parameters (identifier) @local @binding)
 (default_parameter name: (identifier) @local) @binding
 (typed_parameter (identifier) @local) @binding

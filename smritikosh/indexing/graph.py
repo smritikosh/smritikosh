@@ -16,6 +16,7 @@ from smritikosh.indexing._python_calls import (
     element_type,
     expression,
     return_facts,
+    unpack,
 )
 from smritikosh.models import Call, Capture, Edge, Import, ParsedFile, Symbol
 
@@ -53,7 +54,38 @@ def graph_file(
     globals_by_name: dict[str, Node | None] = {}
     calls: list[Call] = []
     imports: list[Import] = []
+
+    def bind_receiver(scope: str, receiver: str, node: Node) -> str:
+        # Resolve the object in `await client.load()` before a later assignment
+        # can shadow client. The producer's return type is resolved across files.
+        prefix = "await " if receiver.startswith("await ") else ""
+        root, dot, rest = receiver.removeprefix(prefix).partition(".")
+        key = (scope, root)
+        if key not in locals_by_scope:
+            return receiver
+        end, value = locals_by_scope[key]
+        inside = key not in loop_ends or node.end_byte <= loop_ends[key]
+        if inside and end <= node.start_byte and value:
+            return prefix + value + dot + rest
+        # A local of unknown type still shadows a same-named global.
+        return f"<local>.{receiver}"
+
     for _, match in QueryCursor(query).matches(parsed.tree.root_node):
+        if "unpack" in match:
+            node = match["unpack"][0]
+            scope = _innermost(spans, node.start_byte, node.end_byte)
+            if scope:
+                rhs = node.child_by_field_name("right")
+                for name, value in unpack(match["targets"][0], rhs):
+                    if value:
+                        value = bind_receiver(scope, value, node)
+                    key = (scope, name)
+                    elements.pop(key, None)
+                    loop_ends.pop(key, None)
+                    if key in locals_by_scope and locals_by_scope[key][1] != value:
+                        value = None
+                    locals_by_scope[key] = (node.end_byte, value)
+            continue
         if "loop" in match:
             body = match["loop"][0]
             scope = _innermost(spans, body.start_byte, body.end_byte)
@@ -81,6 +113,8 @@ def graph_file(
                 continue
             value = _assigned_type(node)
             rhs = node.child_by_field_name("right")
+            if value and value.endswith("()"):
+                value = bind_receiver(scope, value, node)
             if value is None and rhs and rhs.type == "identifier":
                 _, value = locals_by_scope.get((scope, rhs.text.decode()), (0, None))
             if "local" in match:
@@ -129,15 +163,7 @@ def graph_file(
             continue
         name = text["name"]
         if receiver:
-            root, dot, rest = receiver.partition(".")
-            key = (scope, root)
-            end, value = locals_by_scope.get(key, (0, None))
-            inside = key not in loop_ends or node.end_byte <= loop_ends[key]
-            if inside and end <= node.start_byte and value:
-                receiver = value + dot + rest
-            elif key in locals_by_scope:
-                # A local of unknown type still shadows a same-named global.
-                receiver = f"<local>.{receiver}"
+            receiver = bind_receiver(scope, receiver, node)
         else:
             end, value = locals_by_scope.get((scope, name), (0, None))
             if end <= node.start_byte and value and value.endswith("()"):
@@ -208,9 +234,11 @@ def _instances(
 def _assigned_type(assignment: Node) -> str | None:
     """Recognize constructors, type-annotated assignments and parameters."""
     value = assignment.child_by_field_name("right")
-    while value and value.type == "parenthesized_expression":
+    while (
+        value and value.type == "parenthesized_expression" and value.named_child_count
+    ):
         value = value.named_child(0)
-    if value and value.type == "call":
+    if value and value.type in ("call", "await"):
         return expression(value)
     return annotation(assignment.child_by_field_name("type"))
 
@@ -386,9 +414,15 @@ class _Index:
         return None
 
     def _producer(self, path: str, scope: str, expr: str) -> Symbol | None:
-        receiver, _, name = expr.removesuffix("()").rpartition(".")
+        receiver, _, name = (
+            expr.removeprefix("await ").removesuffix("()").rpartition(".")
+        )
         target = self.target(Call(path, scope, receiver or None, name, 0))
-        return self.symbols.get(target) if target else None
+        if not target:
+            return None
+        symbol = self.symbols[target]
+        asynchronous = (symbol.return_type or "").startswith("Awaitable[")
+        return symbol if asynchronous == expr.startswith("await ") else None
 
     def products(self, call: Call) -> set[str]:
         """Only follow explicit constructor alternatives, never all subclasses."""
@@ -416,6 +450,33 @@ class _Index:
                     return set()
                 owners.add(owner)
         return owners
+
+    def _projected_owner(self, call: Call, receiver: str) -> str | None:
+        """Resolve `await make()` or one fixed slot, e.g. `await make()[0/2]`."""
+        expr, _, position = receiver.partition("[")
+        if not expr.endswith("()"):
+            return None
+        producer = self._producer(call.path, call.scope, expr)
+        if not producer or not producer.return_type:
+            return None
+        hint = producer.return_type
+        if expr.startswith("await "):
+            hint = hint.removeprefix("Awaitable[")[:-1]
+        if position:
+            if not hint.startswith("tuple["):
+                return None
+            slots = hint[6:-1].split(",")
+            index, _, size = position.removesuffix("]").partition("/")
+            if (
+                size != str(len(slots))
+                or not index.isdigit()
+                or int(index) >= len(slots)
+            ):
+                return None
+            hint = slots[int(index)]
+        if hint == "Self":
+            return producer.parent
+        return self.lookup(producer.path, hint)
 
     def _result(self, target: str, owner: str | None) -> str | None:
         symbol = self.symbols[target]
@@ -447,6 +508,9 @@ class _Index:
             if target and self.symbols[target].kind == "instance":
                 return None
             return target
+        if call.receiver.startswith("await ") or call.receiver.endswith("]"):
+            owner = self._projected_owner(call, call.receiver)
+            return self._method(owner, call.name) if owner in self.bases else None
         root, *steps = call.receiver.split(".")
         skip = root == "super()"
         if root in ("self", "cls") or skip:

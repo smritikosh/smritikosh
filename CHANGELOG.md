@@ -12,7 +12,8 @@ heading is renamed to the version and a fresh `Unreleased` opens above it.
 ### Added
 
 - Python `explore impact` follows inherited and `super()` methods, local and
-  injected instances, typed returns, and fluent chains. Run `smritikosh index`
+  injected instances, typed returns, fluent chains, typed loop elements, shared
+  module instances, and unpacked or awaited results. Run `smritikosh index`
   again on existing repositories. Use `--include-possible` to see candidate
   factory implementations; paths through them are marked `possible`.
 - `smritikosh install` writes a short agent-instruction block, rendered from the same

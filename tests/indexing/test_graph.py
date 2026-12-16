@@ -568,6 +568,79 @@ def test_module_instances_require_unambiguous_class_bindings() -> None:
     assert not edges
 
 
+def test_unpack_awaited_tuple_by_position_in_the_defining_namespace() -> None:
+    edges = _edges(
+        {
+            "service.py": """
+            class Repo:
+                def run(self): ...
+            class Cache:
+                def run(self): ...
+            async def build() -> tuple[Repo, dict[str, int], Cache]: ...
+            """,
+            "client.py": """
+            from service import build
+            class Repo:
+                def run(self): ...
+            async def first():
+                repo, _, _ = await build()
+                repo.run()
+            async def last():
+                (_, _, cache) = (await build())
+                cache.run()
+            async def wrong_size():
+                repo, _ = await build()
+                repo.run()
+            def missing_await():
+                repo, _, _ = build()
+                repo.run()
+            """,
+        }
+    )
+    assert {(src, dst) for src, dst in edges if dst.endswith(".run")} == {
+        ("client.py:first", "service.py:Repo.run"),
+        ("client.py:last", "service.py:Cache.run"),
+    }
+
+
+def test_sync_tuple_and_direct_async_method_results() -> None:
+    edges = _edges(
+        {
+            "a.py": """
+            class Repo:
+                def run(self): ...
+            class Client:
+                async def load(self) -> Repo: return Repo()
+                async def start(self):
+                    repo = await self.load()
+                    repo.run()
+                async def direct(self): (await self.load()).run()
+                def wrong(self): self.load().run()
+            async def injected(client: Client):
+                repo = await client.load()
+                repo.run()
+            def pair() -> Tuple[int, Repo]: ...
+            def unpack():
+                _, repo = pair()
+                repo.run()
+            def literal():
+                repo, _ = Repo(), 0
+                repo.run()
+            def dynamic():
+                repo, *rest = pair()
+                repo.run()
+            """
+        }
+    )
+    assert {src for src, dst in edges if dst == "a.py:Repo.run"} == {
+        "a.py:Client.start",
+        "a.py:Client.direct",
+        "a.py:injected",
+        "a.py:unpack",
+        "a.py:literal",
+    }
+
+
 def test_should_follow_from_imports() -> None:
     edges = _edges(
         {

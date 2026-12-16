@@ -13,10 +13,11 @@ from smritikosh.engine import sm
 def expression(node: Node | None) -> str | None:
     """Keep calls distinct from names, stripping arguments: x.f(42).g()."""
     parts: list[str] = []
+    awaited = False
     while node:
         if node.type == "identifier":
             parts.append(node.text.decode())
-            return "".join(reversed(parts))
+            return ("await " if awaited else "") + "".join(reversed(parts))
         if node.type == "attribute":
             name = node.child_by_field_name("attribute")
             if not name:
@@ -26,11 +27,54 @@ def expression(node: Node | None) -> str | None:
         elif node.type == "call":
             parts.append("()")
             node = node.child_by_field_name("function")
+        elif node.type == "await" and not parts and node.named_child_count:
+            awaited = True
+            node = node.named_children[-1]
         elif node.type == "parenthesized_expression" and node.named_child_count:
             node = node.named_child(0)
         else:
             return None
     return None
+
+
+@sm.tracked
+def unpack(targets: Node, rhs: Node | None) -> Iterator[tuple[str, str | None]]:
+    """Preserve position and expected arity until cross-file return lookup."""
+    names = [n for n in targets.named_children if n.type != "comment"]
+    while rhs and rhs.type == "parenthesized_expression" and rhs.named_child_count:
+        rhs = rhs.named_child(0)
+    values: list[str | None] = []
+    if rhs and all(n.type == "identifier" for n in names):
+        if rhs.type in ("tuple", "expression_list", "list"):
+            values = [
+                expression(n) if n.type == "call" else None
+                for n in rhs.named_children
+                if n.type != "comment"
+            ]
+        elif (source := expression(rhs)) and source.endswith("()"):
+            values = [f"{source}[{i}/{len(names)}]" for i in range(len(names))]
+    for i, name in enumerate(names):
+        if name.type == "identifier":
+            yield name.text.decode(), values[i] if len(values) == len(names) else None
+
+
+def _tuple_hint(node: Node | None) -> str | None:
+    """Keep slot boundaries even when a type is nested or unknown."""
+    if not node or not node.named_child_count:
+        return None
+    generic = node.named_child(0)
+    if generic.type == "generic_type" and generic.named_child_count == 2:
+        parts = generic.named_child(1).named_children
+    elif generic.type == "subscript":
+        parts = generic.children_by_field_name("subscript")
+    else:
+        return None
+    if generic.named_child(0).text not in (b"tuple", b"Tuple", b"typing.Tuple"):
+        return None
+    if any(n.text == b"..." for n in parts):
+        return None
+    slots = [annotation(n) or "?" for n in parts if n.type != "comment"]
+    return "tuple[" + ",".join(slots) + "]"
 
 
 @sm.tracked
@@ -63,7 +107,8 @@ def _alternatives(value: Node) -> Iterator[Node]:
 @sm.tracked
 def return_facts(function: Node) -> tuple[str | None, list[str]]:
     """Keep class selectors (A) distinct from factory products (A())."""
-    hint = annotation(function.child_by_field_name("return_type"))
+    result = function.child_by_field_name("return_type")
+    hint = annotation(result) or _tuple_hint(result)
     values = [
         expression(value)
         for node in returns(function)
@@ -71,7 +116,10 @@ def return_facts(function: Node) -> tuple[str | None, list[str]]:
         for value in _alternatives(node.named_child(0))
     ]
     if values and all(v == "self" for v in values):
-        return hint or "Self", []
+        hint = hint or "Self"
+        values = []
+    if function.child_count and function.child(0).type == "async":
+        hint = f"Awaitable[{hint or '?'}]"
     if not all(v and v.removesuffix("()").isidentifier() for v in values):
         return hint, []
     return hint, sorted({v for v in values if v})
