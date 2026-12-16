@@ -33,6 +33,19 @@ FILES = {
     ),
     "app/api.py": "from app.service import run\n\n\ndef handle():\n    run()\n",
     "app/loop.py": "def ping():\n    pong()\n\n\ndef pong():\n    ping()\n",
+    "app/fees.py": (
+        "class Other:\n"
+        "    def check(self): Fee().unused()\n"
+        "class Fee:\n"
+        "    def compute(self): self.select(); self.amount(); Other().check()\n"
+        "    def select(self): self.eligible(); self.eligible()\n"
+        "    def eligible(self): self.select(); self.compute()\n"
+        "    def amount(self): self.eligible()\n"
+        "    def unused(self): pass\n"
+        "    def uncertain(self, flag): choose(flag).check()\n"
+        "    def check(self): self.unused()\n"
+        "def choose(flag): return Fee() if flag else Other()\n"
+    ),
     "app/jobs.py": (
         "def finish(): pass\n"
         "class First:\n    def start(self): finish()\n"
@@ -164,6 +177,30 @@ def test_caps_the_rows(reader: DuckDBSourceReader) -> None:
     assert len(reader.impact("app/util.py:helper", depth=2, limit=1)) == 1
 
 
+def test_class_helpers_follow_only_confirmed_same_class_paths(
+    reader: DuckDBSourceReader,
+) -> None:
+    fee = "app/fees.py:Fee."
+    assert "class_helpers" not in reader.call_sites()
+    report = reader.call_sites(class_helpers=True)
+    helpers = report["class_helpers"]
+    assert helpers[fee + "compute"] == [
+        fee + "amount",
+        fee + "eligible",
+        fee + "select",
+    ]
+    assert any(
+        site["caller"] == fee + "uncertain" and site["status"] == "possible"
+        for site in report["sites"]
+    )
+    assert fee + "uncertain" not in helpers
+    assert "app/loop.py:ping" not in helpers
+    assert "app/fees.py:Other.check" not in helpers
+    assert reader.call_sites(fee + "compute", class_helpers=True)["class_helpers"] == {
+        fee + "compute": helpers[fee + "compute"]
+    }
+
+
 def test_unknown_receiver_does_not_poison_same_named_targets(
     reader: DuckDBSourceReader,
 ) -> None:
@@ -186,7 +223,11 @@ def test_factory_alternatives_count_as_one_site(reader: DuckDBSourceReader) -> N
     report = reader.call_sites()
     assert "app/jobs.py" in report["files"]
     assert report["truncated"] is False
-    possible = [s for s in report["sites"] if s["status"] == "possible"]
+    possible = [
+        s
+        for s in report["sites"]
+        if s["status"] == "possible" and s["caller"] == "app/jobs.py:begin"
+    ]
     assert len(possible) == 1
     assert possible[0]["targets"] == [
         "app/jobs.py:First.start",

@@ -150,6 +150,8 @@ class SourceReader(ABC):
     def unresolved_calls(self, symbol_id: str) -> int | None:
         """Count unresolved internal sites in this caller, if indexed."""
 
-    def call_sites(self, caller: str | None = None) -> dict[str, object]:
-        """Export direct, classified calls and their symbol outlines."""
+    def call_sites(
+        self, caller: str | None = None, *, class_helpers: bool = False
+    ) -> dict[str, object]:
+        """Export direct calls, symbol outlines and optional same-class helpers."""
         raise NotImplementedError

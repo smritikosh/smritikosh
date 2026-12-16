@@ -541,8 +541,36 @@ class DuckDBSourceReader(SourceReader):
         except duckdb.CatalogException:
             return None  # Legacy index: no call-site diagnostics.
 
-    def call_sites(self, caller: str | None = None) -> dict[str, object]:
-        """Uncapped direct calls for one symbol or the entire indexed repository."""
+    def _class_helpers(self, caller: str | None) -> dict[str, list[str]]:
+        """Follow confirmed edges within the declaring class, never across it."""
+        # UNION deduplicates (root, helper) pairs even in recursive call cycles.
+        rows = self._graph_query(
+            """
+            WITH RECURSIVE local_calls AS (
+                SELECT DISTINCT e.src, e.dst
+                FROM edges e
+                JOIN symbols a ON a.id = e.src
+                JOIN symbols b ON b.id = e.dst
+                WHERE a.kind = 'method' AND b.kind = 'method'
+                  AND a.parent = b.parent
+            ), reachable(root, helper) AS (
+                SELECT src, dst FROM local_calls
+                WHERE $caller IS NULL OR src = $caller
+                UNION
+                SELECT r.root, c.dst
+                FROM reachable r JOIN local_calls c ON r.helper = c.src
+            )
+            SELECT root, list(helper ORDER BY helper)
+            FROM reachable WHERE root <> helper GROUP BY root ORDER BY root
+            """,
+            {"caller": caller},
+        )
+        return dict(rows)
+
+    def call_sites(
+        self, caller: str | None = None, *, class_helpers: bool = False
+    ) -> dict[str, object]:
+        """Uncapped direct calls, optionally with same-class reachability."""
         args = [caller] if caller else []
         try:
             rows = self._connection.execute(
@@ -563,7 +591,7 @@ class DuckDBSourceReader(SourceReader):
             + "ORDER BY path, start_line, id",
             args,
         )
-        return {
+        report: dict[str, object] = {
             "files": [
                 r[0]
                 for r in self._graph_query(
@@ -592,6 +620,9 @@ class DuckDBSourceReader(SourceReader):
             ],
             "truncated": False,
         }
+        if class_helpers:
+            report["class_helpers"] = self._class_helpers(caller)
+        return report
 
     def _graph_query(
         self, sql: str, parameters: list[object] | dict[str, object]
