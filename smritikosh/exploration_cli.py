@@ -594,6 +594,12 @@ def get_chunks(
     "Omit NAME for all Python symbols. External calls are ignored.",
 )
 @click.option(
+    "--class-helpers",
+    is_flag=True,
+    help="With --call-sites, list methods reachable through confirmed calls "
+    "within each method's own class.",
+)
+@click.option(
     "--include-possible",
     is_flag=True,
     help="Include and label paths through possible factory targets.",
@@ -631,12 +637,15 @@ def impact(
     prose: bool,
     include_possible: bool,
     call_sites: bool,
+    class_helpers: bool,
 ) -> None:
     """List the callers or callees of a Python definition.
 
     NAME is a symbol id (path:Class.method), a qualified name (Class.method),
     or a bare name. When several definitions match, they are listed instead.
     """
+    if class_helpers and not call_sites:
+        raise click.UsageError("--class-helpers requires --call-sites.")
     if not name and not call_sites:
         raise click.UsageError("Pass NAME or --call-sites.")
     if call_sites and (prose or depth != 1):
@@ -644,7 +653,8 @@ def impact(
     try:
         with DuckDBSourceReader(db_path) as reader:
             if name is None:
-                click.echo(json.dumps(reader.call_sites(), separators=(",", ":")))
+                report = reader.call_sites(class_helpers=class_helpers)
+                click.echo(json.dumps(report, separators=(",", ":")))
                 return
             matches: list[Symbol] = reader.find_symbols(name)
             if not matches:
@@ -658,9 +668,8 @@ def impact(
                 return
             target: Symbol = matches[0]
             if call_sites:
-                click.echo(
-                    json.dumps(reader.call_sites(target.id), separators=(",", ":"))
-                )
+                report = reader.call_sites(target.id, class_helpers=class_helpers)
+                click.echo(json.dumps(report, separators=(",", ":")))
                 return
             rows: list[ImpactRow] = reader.impact(
                 target.id,

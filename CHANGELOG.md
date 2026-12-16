@@ -15,6 +15,8 @@ heading is renamed to the version and a fresh `Unreleased` opens above it.
   positions, confirmed and possible targets, unresolved internal calls and unknown
   receivers. External calls are omitted. `unresolved` now counts internal misses
   in the caller (`--direction out`), not unrelated uses of a name across the repo.
+  Add `--class-helpers` to get `class_helpers`, a mapping from method IDs to
+  the methods they reach through confirmed calls within the same declaring class.
 - Python `explore impact` follows inherited and `super()` methods, local and
   injected instances, typed returns, fluent chains, typed loop elements, shared
   module instances, and unpacked or awaited results. Run `smritikosh index`

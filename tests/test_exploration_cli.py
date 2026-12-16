@@ -933,10 +933,22 @@ def test_call_sites_exports_json_without_the_impact_row_cap(tmp_path: Path) -> N
     explorer.call_sites.return_value = {"sites": [{"line": n} for n in range(205)]}
     result = _run_impact(tmp_path, explorer, "--call-sites")
     assert json.loads(result.output) == explorer.call_sites.return_value
-    explorer.call_sites.assert_called_once_with()
+    explorer.call_sites.assert_called_once_with(class_helpers=False)
     result = _run_impact(tmp_path, explorer, "run", "--call-sites")
     assert result.exit_code == 0
-    explorer.call_sites.assert_called_with(_RUN.id)
+    explorer.call_sites.assert_called_with(_RUN.id, class_helpers=False)
+
+
+def test_class_helpers_are_an_opt_in_call_site_export(tmp_path: Path) -> None:
+    explorer = _mock_explorer()
+    explorer.call_sites.return_value = {"class_helpers": {"a": ["b"]}}
+    result = _run_impact(tmp_path, explorer, "--call-sites", "--class-helpers")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == explorer.call_sites.return_value
+    explorer.call_sites.assert_called_once_with(class_helpers=True)
+    result = _run_impact(tmp_path, explorer, "run", "--class-helpers")
+    assert result.exit_code == 2
+    assert "--class-helpers requires --call-sites" in result.output
 
 
 def test_should_print_callers_as_prose(tmp_path: Path) -> None:
