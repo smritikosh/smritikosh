@@ -41,14 +41,22 @@ def graph_file(
     symbols, spans = _symbols(parsed.path, captures)
     owners = {s.id: s.parent for s in symbols if s.kind == "method"}
     bindings: dict[tuple[str, str], set[str | None]] = defaultdict(set)
+    locals_by_scope: dict[tuple[str, str], tuple[int, str | None]] = {}
     calls: list[Call] = []
     imports: list[Import] = []
     for _, match in QueryCursor(query).matches(parsed.tree.root_node):
         if "binding" in match:
             node = match["binding"][0]
             scope = _innermost(spans, node.start_byte, node.end_byte)
-            owner = owners.get(scope) if scope else None
-            if owner:
+            if scope is None:
+                continue
+            if "local" in match:
+                key = (scope, match["local"][0].text.decode())
+                value = _assigned_type(node)
+                if key in locals_by_scope and locals_by_scope[key][1] != value:
+                    value = None  # Branches or reassignments disagree.
+                locals_by_scope[key] = (node.end_byte, value)
+            elif owner := owners.get(scope):
                 field = match["field"][0].text.decode()
                 bindings[owner, field].add(_assigned_type(node))
             continue
@@ -70,6 +78,10 @@ def graph_file(
         scope = _innermost(spans, node.start_byte, node.end_byte)
         if scope is None:
             continue
+        if receiver and (scope, receiver) in locals_by_scope:
+            end, value = locals_by_scope[scope, receiver]
+            if end <= node.start_byte and value:
+                receiver = value
         calls.append(
             Call(
                 path=parsed.path,

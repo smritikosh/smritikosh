@@ -10,6 +10,8 @@
     object: (call function: (identifier) @receiver)
     attribute: (identifier) @name)) @call
 
+(assignment left: (identifier) @local) @binding
+
 ((assignment
    left: (attribute
      object: (identifier) @_self

@@ -281,6 +281,40 @@ def test_should_not_guess_methods_on_a_returned_value() -> None:
     assert edges == {("a.py:run", "a.py:make_repo")}
 
 
+def test_local_instances_are_scoped_and_require_a_known_assignment() -> None:
+    edges = _edges(
+        {
+            "a.py": """
+            class Repo:
+                def save(self): ...
+            class Cache:
+                def save(self): ...
+            def run():
+                obj = (Repo())
+                obj.save()
+            def another():
+                obj = Cache()
+                obj.save()
+            def ambiguous(flag):
+                if flag:
+                    obj = Repo()
+                else:
+                    obj = Cache()
+                obj.save()
+            def unknown(obj):
+                obj.save()
+            def later():
+                obj.save()
+                obj = Repo()
+            """
+        }
+    )
+    assert {(src, dst) for src, dst in edges if dst.endswith(".save")} == {
+        ("a.py:run", "a.py:Repo.save"),
+        ("a.py:another", "a.py:Cache.save"),
+    }
+
+
 def test_should_not_guess_the_target_of_an_untyped_receiver() -> None:
     edges = _edges(
         {
