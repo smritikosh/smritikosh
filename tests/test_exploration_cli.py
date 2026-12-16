@@ -886,8 +886,26 @@ def test_should_list_callers_as_toon(tmp_path: Path) -> None:
         "truncated": False,
     }
     explorer.impact.assert_called_once_with(
-        "app/util.py:helper", direction="in", depth=1, limit=201
+        "app/util.py:helper", direction="in", depth=1, limit=201, include_possible=False
     )
+
+
+def test_should_label_opt_in_factory_candidates(tmp_path: Path) -> None:
+    explorer = _mock_explorer()
+    explorer.find_symbols.return_value = [_RUN]
+    explorer.impact.return_value = [
+        ImpactRow(1, "app.py:choose", "app.py", (8,), 1, 2),
+        ImpactRow(1, "app.py:Job.run", "app.py", (9,), 4, 5, possible=True),
+    ]
+    args = ("run", "--direction", "out", "--include-possible")
+    result = _run_impact(tmp_path, explorer, *args)
+    assert explorer.impact.call_args.kwargs["include_possible"] is True
+    assert [row["possible"] for row in toons.loads(result.output)["impact"]] == [
+        False,
+        True,
+    ]
+    prose = _run_impact(tmp_path, explorer, *args, "--prose")
+    assert prose.output.splitlines()[-1].endswith("4-5 (possible)")
 
 
 def test_should_list_callees_without_an_unresolved_count(tmp_path: Path) -> None:

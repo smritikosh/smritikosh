@@ -152,6 +152,7 @@ def _impact_payload(
     unresolved: int | None,
     truncated: bool,
 ) -> dict[str, object]:
+    show_possible = any(row.possible for row in rows)
     payload: dict[str, object] = {
         "target": {
             "symbol": target.id,
@@ -168,6 +169,7 @@ def _impact_payload(
                 "call_lines": "|".join(str(line) for line in row.call_lines),
                 "start_line": row.start_line,
                 "end_line": row.end_line,
+                **({"possible": row.possible} if show_possible else {}),
             }
             for row in rows
         ],
@@ -195,9 +197,10 @@ def _echo_impact_prose(
         click.echo(f"No {label} found.")
     for row in rows:
         lines: str = ",".join(str(line) for line in row.call_lines)
+        qualifier = " (possible)" if row.possible else ""
         click.echo(
             f"  {row.depth}  {row.call_path}:{lines}  "
-            f"{row.symbol}  {row.start_line}-{row.end_line}"
+            f"{row.symbol}  {row.start_line}-{row.end_line}{qualifier}"
         )
     if truncated:
         click.echo(f"Showing the first {MAX_IMPACT_ROWS} rows.")
@@ -582,6 +585,11 @@ def get_chunks(
 @explore.command("impact")
 @click.argument("name")
 @click.option(
+    "--include-possible",
+    is_flag=True,
+    help="Include and label paths through possible factory targets.",
+)
+@click.option(
     "--direction",
     type=click.Choice(["in", "out"]),
     default="in",
@@ -606,7 +614,14 @@ def get_chunks(
     is_flag=True,
     help="Print prose for a human instead of the default TOON rows.",
 )
-def impact(name: str, direction: str, depth: int, db_path: str, prose: bool) -> None:
+def impact(
+    name: str,
+    direction: str,
+    depth: int,
+    db_path: str,
+    prose: bool,
+    include_possible: bool,
+) -> None:
     """List the callers or callees of a Python definition.
 
     NAME is a symbol id (path:Class.method), a qualified name (Class.method),
@@ -626,6 +641,7 @@ def impact(name: str, direction: str, depth: int, db_path: str, prose: bool) -> 
                 direction=direction,
                 depth=depth,
                 limit=MAX_IMPACT_ROWS + 1,
+                include_possible=include_possible,
             )
             unresolved: int | None = (
                 reader.unresolved_calls(target.id) if direction == "in" else None
