@@ -263,6 +263,59 @@ def test_should_not_guess_instance_methods_after_an_ambiguous_assignment() -> No
     assert not any(src == "a.py:Handler.run" for src, _ in edges)
 
 
+def test_should_follow_return_types_in_the_defining_module() -> None:
+    edges = _edges(
+        {
+            "store.py": """
+            class Repo:
+                def save(self): ...
+            @instrument
+            def load() -> Repo | None: ...
+            """,
+            "app.py": """
+            import store as db
+            from store import load
+            class Repo:
+                def save(self): ...
+            def run():
+                repo = load()
+                repo.save()
+            def direct():
+                db.load().save()
+            """,
+        }
+    )
+    assert edges == {
+        (f"app.py:{src}", f"store.py:{dst}")
+        for src in ("run", "direct")
+        for dst in ("load", "Repo.save")
+    }
+
+
+def test_chained_calls_follow_self_and_stop_at_unknown_results() -> None:
+    symbols, calls, imports = _graph(
+        "a.py",
+        """
+        class Base:
+            def fetch(self) -> Self: ...
+        class Steps(Base):
+            def prepare(self): return self
+            def end(self): return
+            def run(self):
+                (self.fetch()
+                 .prepare()
+                 .end()
+                 .fetch())
+        """,
+    )
+    edges = resolve({"a.py"}, symbols, calls, imports)
+    assert {(e.line, e.dst) for e in edges} == {
+        (8, "a.py:Base.fetch"),
+        (9, "a.py:Steps.prepare"),
+        (10, "a.py:Steps.end"),
+    }
+
+
 def test_should_not_guess_methods_on_a_returned_value() -> None:
     edges = _edges(
         {

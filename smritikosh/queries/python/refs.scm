@@ -7,7 +7,7 @@
 
 (call
   function: (attribute
-    object: (call function: (identifier) @receiver)
+    object: (call) @result
     attribute: (identifier) @name)) @call
 
 (assignment left: (identifier) @local) @binding

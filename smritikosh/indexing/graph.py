@@ -11,6 +11,7 @@ from tree_sitter import Node, Query, QueryCursor
 from tree_sitter_language_pack import get_language
 
 from smritikosh.engine import sm
+from smritikosh.indexing._python_calls import annotation, expression, return_type
 from smritikosh.models import Call, Capture, Edge, Import, ParsedFile, Symbol
 
 _KINDS = {
@@ -65,7 +66,11 @@ def graph_file(
                 field = match["field"][0].text.decode()
                 bindings[owner, field].add(value)
             continue
-        text = {key: nodes[0].text.decode() for key, nodes in match.items()}
+        text = {
+            key: nodes[0].text.decode()
+            for key, nodes in match.items()
+            if key not in ("call", "result")
+        }
         if "import" in text:
             imports.append(
                 Import(
@@ -77,23 +82,28 @@ def graph_file(
             )
             continue
         receiver = f"self.{text['field']}" if "field" in text else text.get("receiver")
+        if "result" in match:
+            receiver = expression(match["result"][0])
+            if not receiver:
+                continue
         if receiver is None and text["name"] in _BUILTINS:
             continue
         node = match["call"][0]
         scope = _innermost(spans, node.start_byte, node.end_byte)
         if scope is None:
             continue
-        if receiver and (scope, receiver) in locals_by_scope:
-            end, value = locals_by_scope[scope, receiver]
+        if receiver:
+            root, dot, rest = receiver.partition(".")
+            end, value = locals_by_scope.get((scope, root), (0, None))
             if end <= node.start_byte and value:
-                receiver = value
+                receiver = value + dot + rest
         calls.append(
             Call(
                 path=parsed.path,
                 scope=scope,
                 receiver=receiver,
                 name=text["name"],
-                line=node.start_point[0] + 1,
+                line=match["name"][0].start_point[0] + 1,
             )
         )
     # Methods can precede __init__. Only normalize an attribute to a class
@@ -101,35 +111,11 @@ def graph_file(
     for call in calls:
         if call.receiver and call.receiver.startswith("self."):
             owner = owners.get(call.scope)
-            field = call.receiver.removeprefix("self.")
+            field, dot, rest = call.receiver.removeprefix("self.").partition(".")
             candidates = bindings.get((owner, field)) if owner else None
             if candidates and len(candidates) == 1 and None not in candidates:
-                call.receiver = next(iter(candidates))
+                call.receiver = next(iter(candidates)) + dot + rest
     return symbols, calls, imports
-
-
-@sm.tracked
-def _annotation(node: Node | None) -> str | None:
-    """Unwrap type hints with a single non-null receiver, never containers."""
-    if node is None:
-        return None
-    text = "".join(node.text.decode().split())
-    while text:
-        text = text.strip("\"'").removeprefix("typing.")
-        if text.isidentifier():
-            return text
-        outer, _, inner = text.partition("[")
-        if outer in ("Final", "Optional") and inner.endswith("]"):
-            text = inner[:-1]
-        elif text.endswith("|None"):
-            text = text[:-5]
-        elif text.startswith("None|"):
-            text = text[5:]
-        elif outer == "Union" and inner.endswith("]"):
-            text = inner[:-1].removesuffix(",None").removeprefix("None,")
-        else:
-            return None
-    return None
 
 
 @sm.tracked
@@ -139,10 +125,8 @@ def _assigned_type(assignment: Node) -> str | None:
     while value and value.type == "parenthesized_expression":
         value = value.named_child(0)
     if value and value.type == "call":
-        constructor = value.child_by_field_name("function")
-        if constructor and constructor.type == "identifier":
-            return constructor.text.decode()
-    return _annotation(assignment.child_by_field_name("type"))
+        return expression(value)
+    return annotation(assignment.child_by_field_name("type"))
 
 
 @sm.tracked
@@ -168,10 +152,12 @@ def _symbols(
         qualnames[symbol_id] = qualname
         span = (node.start_byte, node.end_byte, symbol_id)
         spans.append(span)
+        # The extractor includes decorators in the captured source range.
+        definition = node.child_by_field_name("definition") or node
         bases = []
         if kind == "class":
             classes.append(span)
-            arguments = node.child_by_field_name("superclasses")
+            arguments = definition.child_by_field_name("superclasses")
             if arguments:
                 bases = [
                     base.text.decode()
@@ -188,6 +174,7 @@ def _symbols(
                 end_line=node.end_point[0] + 1,
                 parent=parent,
                 bases=bases,
+                return_type=return_type(definition) if kind != "class" else None,
             )
         )
     return symbols, spans
@@ -232,6 +219,7 @@ class _Index:
         self, paths: set[str], symbols: list[Symbol], imports: list[Import]
     ) -> None:
         self.kind: dict[str, str] = {}
+        self.symbols = {s.id: s for s in symbols}
         self.parent: dict[str, str | None] = {}
         self.in_file: dict[tuple[str, str], list[str]] = defaultdict(list)
         self.members: dict[tuple[str, str], list[str]] = defaultdict(list)
@@ -303,21 +291,48 @@ class _Index:
                 return _one(matches)
         return None
 
+    def _result(self, target: str, owner: str | None) -> str | None:
+        symbol = self.symbols[target]
+        if symbol.kind == "class":
+            return target
+        if symbol.return_type == "Self":
+            return owner
+        if symbol.return_type:
+            # The annotation belongs to the callee, not its caller's namespace.
+            return self.lookup(symbol.path, symbol.return_type)
+        return None
+
     def target(self, call: Call) -> str | None:
-        if call.receiver in ("self", "cls", "super"):
-            owner = self.parent.get(call.scope)
-            if owner is None:
-                return None
-            return self._method(owner, call.name, skip_owner=call.receiver == "super")
         if call.receiver is None:
             return self.lookup(call.path, call.name)
-        module = self.module_of(call.path, call.receiver)
-        if module is not None:
-            return _one(self.in_file.get((module, call.name), []))
-        owner = self.lookup(call.path, call.receiver)
-        if owner is not None and self.kind[owner] == "class":
-            return self._method(owner, call.name)
-        return None
+        root, *steps = call.receiver.split(".")
+        skip = root == "super()"
+        if root in ("self", "cls") or skip:
+            owner = self.parent.get(call.scope)
+        elif root.endswith("()"):
+            target = self.lookup(call.path, root[:-2])
+            owner = self._result(target, None) if target else None
+        else:
+            module = self.module_of(call.path, root)
+            if module is not None:
+                if not steps:
+                    return _one(self.in_file.get((module, call.name), []))
+                first = steps.pop(0)
+                if not first.endswith("()"):
+                    return None
+                target = _one(self.in_file.get((module, first[:-2]), []))
+                owner = self._result(target, None) if target else None
+            else:
+                owner = self.lookup(call.path, root)
+        for step in steps:
+            if owner not in self.bases or not step.endswith("()"):
+                return None
+            target = self._method(owner, step[:-2], skip_owner=skip)
+            owner = self._result(target, owner) if target else None
+            skip = False
+        if owner not in self.bases:
+            return None
+        return self._method(owner, call.name, skip_owner=skip)
 
     def lookup(self, path: str, name: str) -> str | None:
         local = self.in_file.get((path, name))
