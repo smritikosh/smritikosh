@@ -531,22 +531,67 @@ class DuckDBSourceReader(SourceReader):
             for row in rows
         ]
 
-    def unresolved_calls(self, symbol_id: str) -> int:
-        rows = self._graph_query(
-            """
-            SELECT count(*)
-            FROM calls AS c
-            WHERE c.name = (SELECT name FROM symbols WHERE id = ?)
-              AND NOT EXISTS (
-                  SELECT 1
-                  FROM edges AS e JOIN symbols AS s ON s.id = e.dst
-                  WHERE e.src = c.scope AND e.path = c.path
-                    AND e.line = c.line AND s.name = c.name
-              )
-            """,
-            [symbol_id],
+    def unresolved_calls(self, symbol_id: str) -> int | None:
+        try:
+            return self._connection.execute(
+                "SELECT count(*) FROM call_sites "
+                "WHERE caller = ? AND status = 'unresolved_internal'",
+                [symbol_id],
+            ).fetchone()[0]
+        except duckdb.CatalogException:
+            return None  # Legacy index: no call-site diagnostics.
+
+    def call_sites(self, caller: str | None = None) -> dict[str, object]:
+        """Uncapped direct calls for one symbol or the entire indexed repository."""
+        args = [caller] if caller else []
+        try:
+            rows = self._connection.execute(
+                "SELECT caller, line, col, name, status, reason, targets "
+                "FROM call_sites "
+                + ("WHERE caller = ? " if caller else "")
+                + "ORDER BY caller, line, col",
+                args,
+            ).fetchall()
+        except duckdb.CatalogException as exc:
+            raise RuntimeError(
+                "Run smritikosh index to enable call-site reporting."
+            ) from exc
+        symbols = self._graph_query(
+            "SELECT id, kind, start_line, end_line FROM symbols "
+            "WHERE kind <> 'instance' "
+            + ("AND id = ? " if caller else "")
+            + "ORDER BY path, start_line, id",
+            args,
         )
-        return rows[0][0]
+        return {
+            "files": [
+                r[0]
+                for r in self._graph_query(
+                    "SELECT path FROM file_hashes "
+                    "WHERE ends_with(path, '.py') ORDER BY path",
+                    [],
+                )
+            ]
+            if not caller
+            else [],
+            "symbols": [
+                dict(id=id_, kind=kind, start=start, end=end)
+                for id_, kind, start, end in symbols
+            ],
+            "sites": [
+                dict(
+                    caller=src,
+                    line=line,
+                    column=col,
+                    name=name,
+                    status=status,
+                    reason=reason,
+                    targets=targets,
+                )
+                for src, line, col, name, status, reason, targets in rows
+            ],
+            "truncated": False,
+        }
 
     def _graph_query(
         self, sql: str, parameters: list[object] | dict[str, object]

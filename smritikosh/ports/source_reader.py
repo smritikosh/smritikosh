@@ -147,5 +147,9 @@ class SourceReader(ABC):
         """Walk call edges, optionally including paths through factory choices."""
 
     @abstractmethod
-    def unresolved_calls(self, symbol_id: str) -> int:
-        """Count calls with the symbol's name that resolved to nothing."""
+    def unresolved_calls(self, symbol_id: str) -> int | None:
+        """Count unresolved internal sites in this caller, if indexed."""
+
+    def call_sites(self, caller: str | None = None) -> dict[str, object]:
+        """Export direct, classified calls and their symbol outlines."""
+        raise NotImplementedError

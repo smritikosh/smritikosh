@@ -113,7 +113,7 @@ class _Storage:
     def load_graph(self):
         return [], [], []
 
-    def replace_edges(self, edges) -> None: ...
+    def replace_edges(self, edges, *, sites=None) -> None: ...
 
 
 class _LexicalStore:

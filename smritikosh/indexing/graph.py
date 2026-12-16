@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import builtins
+import sys
 from collections import defaultdict
 from functools import cache
 from importlib import resources
@@ -18,7 +19,7 @@ from smritikosh.indexing._python_calls import (
     return_facts,
     unpack,
 )
-from smritikosh.models import Call, Capture, Edge, Import, ParsedFile, Symbol
+from smritikosh.models import Call, CallSite, Capture, Edge, Import, ParsedFile, Symbol
 
 _KINDS = {
     "definition.function": "function",
@@ -175,6 +176,9 @@ def graph_file(
                 receiver=receiver,
                 name=name,
                 line=match["name"][0].start_point[0] + 1,
+                column=match["name"][0].start_point[1] + 1,
+                display=expression(node.child_by_field_name("function"))
+                or text["name"],
             )
         )
     # Methods can precede __init__. Only normalize an attribute to a class
@@ -316,21 +320,48 @@ def resolve(
     symbols: list[Symbol],
     calls: list[Call],
     imports: list[Import],
+    *,
+    sites: list[CallSite] | None = None,
 ) -> list[Edge]:
+    """Resolve once per occurrence. An optional report keeps even non-edge sites."""
     index = _Index(paths, symbols, imports)
     edges: list[Edge] = []
     for call in calls:
         products = index.products(call)
+        possible = len(products) > 1
         if products:
             targets = {index._method(owner, call.name) for owner in products}
-            for dst in sorted(t for t in targets if t):
-                edges.append(
-                    Edge(call.scope, dst, call.path, call.line, len(products) > 1)
-                )
+        else:
+            targets = {index.target(call)}
+        destinations = sorted(t for t in targets if t)
+        for dst in destinations:
+            edges.append(Edge(call.scope, dst, call.path, call.line, possible))
+        if sites is None:
             continue
-        target = index.target(call)
-        if target is not None:
-            edges.append(Edge(call.scope, target, call.path, call.line))
+        if destinations:
+            status = "possible" if possible else "resolved_internal"
+            reason = "factory alternatives" if possible else "resolved symbol"
+        else:
+            origin = index.origin(call)
+            if origin == "external":
+                continue
+            status = origin
+            reason = (
+                "no unique internal target"
+                if origin == "unresolved_internal"
+                else "receiver or origin unknown"
+            )
+        sites.append(
+            CallSite(
+                call.scope,
+                call.line,
+                call.column,
+                call.display or call.name,
+                status,
+                reason,
+                destinations,
+            )
+        )
     return edges
 
 
@@ -358,6 +389,7 @@ class _Index:
             if path.endswith(".py"):
                 for name in _module_names(path, paths):
                     self.modules[name].append(path)
+        self.roots = {name.partition(".")[0] for name in self.modules}
 
         self.from_imports: dict[tuple[str, str], tuple[str, str]] = {}
         self.aliases: dict[tuple[str, str], str] = {}
@@ -374,6 +406,79 @@ class _Index:
             if s.kind == "class"
         }
         self.orders: dict[str, list[str] | None] = {}
+
+    def _external_import(self, path: str, name: str) -> bool:
+        """Follow import aliases and re-exports without importing user code."""
+        seen = set()
+        while (path, name) not in seen:
+            seen.add((path, name))
+            if (path, name) in self.in_file:
+                return False
+            module = self.aliases.get((path, name))
+            if module:
+                return module.partition(".")[0] not in self.roots
+            imported = self.from_imports.get((path, name))
+            if not imported:
+                return name in sys.stdlib_module_names and name not in self.roots
+            module, name = imported
+            if module.partition(".")[0] not in self.roots:
+                return True
+            source = self.module_path(module)
+            if not source:
+                break
+            path = source
+        return False
+
+    def _class_origin(self, owner: str) -> str:
+        # An inherited library method is not evidence of a missing local edge.
+        for base in self._mro(owner) or [owner]:
+            if base in self.bases:
+                symbol = self.symbols[base]
+                if any(self._external_import(symbol.path, b) for b in symbol.bases):
+                    return "unknown"
+        return "unresolved_internal"
+
+    def origin(self, call: Call) -> str:
+        """Classify a miss by its binding, never by a global method-name match."""
+        receiver = (call.receiver or call.name).removeprefix("await ")
+        root = receiver.partition(".")[0].removesuffix("()")
+        path = call.path
+        if root == "<local>":
+            return "unknown"
+        if receiver.endswith("()") and "." in receiver and root != "super":
+            producer = self._producer(path, call.scope, receiver)
+            if producer:
+                owner = self._result(producer.id, producer.parent)
+                return self._class_origin(owner) if owner in self.bases else "unknown"
+        if root in ("self", "cls", "super"):
+            # self.field without an inferred type is not a method on self.
+            owner = self.parent.get(call.scope)
+            if "." in receiver or owner not in self.bases:
+                return "unknown"
+            return self._class_origin(owner)
+        target = self.lookup(path, root)
+        if target:
+            symbol = self.symbols[target]
+            if symbol.kind == "instance" and symbol.return_type:
+                path = symbol.path
+                root = symbol.return_type.partition(".")[0]
+                owner = self._instance_owner(target)
+                if owner in self.bases:
+                    return self._class_origin(owner)
+            elif symbol.kind == "class":
+                return self._class_origin(target) if "." not in receiver else "unknown"
+            else:
+                # An internal function can return an object from anywhere.
+                return "unknown"
+        if self._external_import(path, root):
+            return "external"
+        if (
+            (path, root) in self.in_file
+            or (path, root) in self.from_imports
+            or (path, root) in self.aliases
+        ):
+            return "unresolved_internal"
+        return "unknown"
 
     def _mro(self, owner: str) -> list[str] | None:
         """C3 lookup order. Unknown bases block lookup beyond them."""

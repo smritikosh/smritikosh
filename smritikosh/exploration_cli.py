@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import asdict
 
 import click
@@ -205,7 +206,9 @@ def _echo_impact_prose(
     if truncated:
         click.echo(f"Showing the first {MAX_IMPACT_ROWS} rows.")
     if unresolved:
-        click.echo(f"{unresolved} calls named {target.name} could not be resolved.")
+        click.echo(
+            f"{unresolved} internal calls in {target.name} could not be resolved."
+        )
 
 
 def _tools_payload() -> dict[str, object]:
@@ -583,7 +586,13 @@ def get_chunks(
 
 
 @explore.command("impact")
-@click.argument("name")
+@click.argument("name", required=False)
+@click.option(
+    "--call-sites",
+    is_flag=True,
+    help="Export direct calls as JSON, including labelled candidates and misses. "
+    "Omit NAME for all Python symbols. External calls are ignored.",
+)
 @click.option(
     "--include-possible",
     is_flag=True,
@@ -615,27 +624,44 @@ def get_chunks(
     help="Print prose for a human instead of the default TOON rows.",
 )
 def impact(
-    name: str,
+    name: str | None,
     direction: str,
     depth: int,
     db_path: str,
     prose: bool,
     include_possible: bool,
+    call_sites: bool,
 ) -> None:
     """List the callers or callees of a Python definition.
 
     NAME is a symbol id (path:Class.method), a qualified name (Class.method),
     or a bare name. When several definitions match, they are listed instead.
     """
+    if not name and not call_sites:
+        raise click.UsageError("Pass NAME or --call-sites.")
+    if call_sites and (prose or depth != 1):
+        raise click.UsageError("--call-sites requires depth 1 and JSON output.")
     try:
         with DuckDBSourceReader(db_path) as reader:
+            if name is None:
+                click.echo(json.dumps(reader.call_sites(), separators=(",", ":")))
+                return
             matches: list[Symbol] = reader.find_symbols(name)
             if not matches:
                 raise click.ClickException(f"No symbol named {name}.")
             if len(matches) > 1:
+                if call_sites:
+                    raise click.ClickException(
+                        f"Ambiguous symbol: {name}. Pass its id."
+                    )
                 _echo_matches(name, matches, prose=prose)
                 return
             target: Symbol = matches[0]
+            if call_sites:
+                click.echo(
+                    json.dumps(reader.call_sites(target.id), separators=(",", ":"))
+                )
+                return
             rows: list[ImpactRow] = reader.impact(
                 target.id,
                 direction=direction,
@@ -644,7 +670,7 @@ def impact(
                 include_possible=include_possible,
             )
             unresolved: int | None = (
-                reader.unresolved_calls(target.id) if direction == "in" else None
+                reader.unresolved_calls(target.id) if direction == "out" else None
             )
     except RuntimeError as exc:
         raise click.ClickException(str(exc)) from exc

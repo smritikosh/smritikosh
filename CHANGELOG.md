@@ -11,6 +11,10 @@ heading is renamed to the version and a fresh `Unreleased` opens above it.
 
 ### Added
 
+- `explore impact --call-sites` exports direct Python calls as JSON, with source
+  positions, confirmed and possible targets, unresolved internal calls and unknown
+  receivers. External calls are omitted. `unresolved` now counts internal misses
+  in the caller (`--direction out`), not unrelated uses of a name across the repo.
 - Python `explore impact` follows inherited and `super()` methods, local and
   injected instances, typed returns, fluent chains, typed loop elements, shared
   module instances, and unpacked or awaited results. Run `smritikosh index`

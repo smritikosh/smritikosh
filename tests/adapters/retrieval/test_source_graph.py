@@ -40,6 +40,16 @@ FILES = {
         "def choose(flag): return First() if flag else Second()\n"
         "def begin(flag): choose(flag).start()\n"
     ),
+    "app/calls.py": (
+        "import logging\n"
+        "import decimal as money\n"
+        "from third_party import send\n"
+        "from app.other import Box\n"
+        "log = logging.getLogger()\n"
+        "def inspect(obj):\n"
+        "    Box.helper(); obj.helper(); Box.missing()\n"
+        "    log.info('ok'); money.Decimal(0); send()\n"
+    ),
 }
 
 
@@ -154,10 +164,35 @@ def test_caps_the_rows(reader: DuckDBSourceReader) -> None:
     assert len(reader.impact("app/util.py:helper", depth=2, limit=1)) == 1
 
 
-def test_counts_same_named_calls_that_resolved_to_nothing(
+def test_unknown_receiver_does_not_poison_same_named_targets(
     reader: DuckDBSourceReader,
 ) -> None:
-    assert reader.unresolved_calls("app/util.py:helper") == 1
+    assert reader.unresolved_calls("app/util.py:helper") == 0
+    assert reader.unresolved_calls("app/other.py:Box.helper") == 0
+    assert reader.unresolved_calls("app/calls.py:inspect") == 1
+    report = reader.call_sites("app/calls.py:inspect")
+    assert [
+        (r["name"], r["status"], r["line"], r["column"]) for r in report["sites"]
+    ] == [
+        ("Box.helper", "resolved_internal", 7, 9),
+        ("obj.helper", "unknown", 7, 23),
+        ("Box.missing", "unresolved_internal", 7, 37),
+    ]
+    assert report["sites"][0]["targets"] == ["app/other.py:Box.helper"]
+    assert all(r["reason"] for r in report["sites"])
+
+
+def test_factory_alternatives_count_as_one_site(reader: DuckDBSourceReader) -> None:
+    report = reader.call_sites()
+    assert "app/jobs.py" in report["files"]
+    assert report["truncated"] is False
+    possible = [s for s in report["sites"] if s["status"] == "possible"]
+    assert len(possible) == 1
+    assert possible[0]["targets"] == [
+        "app/jobs.py:First.start",
+        "app/jobs.py:Second.start",
+    ]
+    assert reader.unresolved_calls("app/jobs.py:begin") == 0
 
 
 def test_asks_for_a_reindex_when_the_graph_is_missing(tmp_path: Path) -> None:

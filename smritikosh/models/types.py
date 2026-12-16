@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 
 @dataclass
@@ -51,6 +51,21 @@ class Call:
     receiver: str | None
     name: str
     line: int
+    column: int = 0
+    display: str = ""
+
+
+@dataclass
+class CallSite:
+    """One source occurrence, regardless of the number of dispatch targets."""
+
+    caller: str
+    line: int
+    column: int
+    name: str
+    status: Literal["resolved_internal", "possible", "unresolved_internal", "unknown"]
+    reason: str
+    targets: list[str]
 
 
 @dataclass

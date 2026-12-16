@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -882,9 +883,9 @@ def test_should_list_callers_as_toon(tmp_path: Path) -> None:
                 "end_line": 6,
             }
         ],
-        "unresolved": 1,
         "truncated": False,
     }
+    explorer.unresolved_calls.assert_not_called()
     explorer.impact.assert_called_once_with(
         "app/util.py:helper", direction="in", depth=1, limit=201, include_possible=False
     )
@@ -893,6 +894,7 @@ def test_should_list_callers_as_toon(tmp_path: Path) -> None:
 def test_should_label_opt_in_factory_candidates(tmp_path: Path) -> None:
     explorer = _mock_explorer()
     explorer.find_symbols.return_value = [_RUN]
+    explorer.unresolved_calls.return_value = 0
     explorer.impact.return_value = [
         ImpactRow(1, "app.py:choose", "app.py", (8,), 1, 2),
         ImpactRow(1, "app.py:Job.run", "app.py", (9,), 4, 5, possible=True),
@@ -908,10 +910,11 @@ def test_should_label_opt_in_factory_candidates(tmp_path: Path) -> None:
     assert prose.output.splitlines()[-1].endswith("4-5 (possible)")
 
 
-def test_should_list_callees_without_an_unresolved_count(tmp_path: Path) -> None:
+def test_should_count_unresolved_internal_calls_in_the_caller(tmp_path: Path) -> None:
     explorer = _mock_explorer()
     explorer.find_symbols.return_value = [_RUN]
     explorer.impact.return_value = []
+    explorer.unresolved_calls.return_value = 2
 
     result = _run_impact(
         tmp_path, explorer, "run", "--direction", "out", "--depth", "9"
@@ -919,9 +922,21 @@ def test_should_list_callees_without_an_unresolved_count(tmp_path: Path) -> None
 
     assert result.exit_code == 0, result.output
     payload = toons.loads(result.output)
-    assert "unresolved" not in payload
+    assert payload["unresolved"] == 2
     assert payload["target"]["depth"] == 5
-    explorer.unresolved_calls.assert_not_called()
+    explorer.unresolved_calls.assert_called_once_with(_RUN.id)
+
+
+def test_call_sites_exports_json_without_the_impact_row_cap(tmp_path: Path) -> None:
+    explorer = _mock_explorer()
+    explorer.find_symbols.return_value = [_RUN]
+    explorer.call_sites.return_value = {"sites": [{"line": n} for n in range(205)]}
+    result = _run_impact(tmp_path, explorer, "--call-sites")
+    assert json.loads(result.output) == explorer.call_sites.return_value
+    explorer.call_sites.assert_called_once_with()
+    result = _run_impact(tmp_path, explorer, "run", "--call-sites")
+    assert result.exit_code == 0
+    explorer.call_sites.assert_called_with(_RUN.id)
 
 
 def test_should_print_callers_as_prose(tmp_path: Path) -> None:
@@ -938,7 +953,6 @@ def test_should_print_callers_as_prose(tmp_path: Path) -> None:
     assert result.output.splitlines() == [
         "app/util.py:helper  1-2  (callers, depth 1)",
         "  1  app/service.py:5,6  app/service.py:run  4-6",
-        "2 calls named helper could not be resolved.",
     ]
 
 
