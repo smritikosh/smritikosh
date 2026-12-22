@@ -474,7 +474,8 @@ class DuckDBSourceReader(SourceReader):
             """
             SELECT id, name, kind, path, start_line, end_line, parent
             FROM symbols
-            WHERE id = ? OR ends_with(id, ':' || ?) OR ends_with(id, '.' || ?)
+            WHERE (id = ? OR ends_with(id, ':' || ?) OR ends_with(id, '.' || ?))
+              AND kind <> 'instance'
             ORDER BY id
             LIMIT ?
             """,

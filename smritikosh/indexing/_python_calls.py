@@ -25,7 +25,10 @@ def expression(node: Node | None) -> str | None:
             parts.append("." + name.text.decode())
             node = node.child_by_field_name("object")
         elif node.type == "call":
-            parts.append("()")
+            call = _call_suffix(node)
+            if call is None:
+                return None
+            parts.append(call)
             node = node.child_by_field_name("function")
         elif node.type == "await" and not parts and node.named_child_count:
             awaited = True
@@ -35,6 +38,31 @@ def expression(node: Node | None) -> str | None:
         else:
             return None
     return None
+
+
+@sm.tracked
+def _call_suffix(call: Node) -> str | None:
+    """`()` for any call, `(Named)` for `super(Named, self)`.
+
+    Other explicit super() arguments have no static starting class, so the
+    expression is not described at all.
+    """
+    function = call.child_by_field_name("function")
+    arguments = call.child_by_field_name("arguments")
+    args = (
+        [n for n in arguments.named_children if n.type != "comment"]
+        if arguments
+        else []
+    )
+    if not (function and function.text == b"super" and args):
+        return "()"
+    if (
+        len(args) != 2
+        or args[0].type != "identifier"
+        or args[1].text not in (b"self", b"cls")
+    ):
+        return None
+    return f"({args[0].text.decode()})"
 
 
 @sm.tracked

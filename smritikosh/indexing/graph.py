@@ -125,7 +125,10 @@ def graph_file(
                 if key in loop_ends and node.start_byte >= loop_ends[key]:
                     del loop_ends[key]
                     del locals_by_scope[key]
-                if item := element_type(node.child_by_field_name("type")):
+                item = element_type(node.child_by_field_name("type"))
+                if key in locals_by_scope and elements.get(key) != item:
+                    item = None  # Branches or reassignments disagree.
+                if item:
                     elements[key] = item
                 else:
                     elements.pop(key, None)
@@ -328,8 +331,10 @@ def resolve(
     edges: list[Edge] = []
     for call in calls:
         products = index.products(call)
-        possible = len(products) > 1
-        if products:
+        possible = len(products or ()) > 1
+        if products is None:
+            targets = set()  # Several candidates, but no static way to follow them.
+        elif products:
             targets = {index._method(owner, call.name) for owner in products}
         else:
             targets = {index.target(call)}
@@ -342,7 +347,7 @@ def resolve(
             status = "possible" if possible else "resolved_internal"
             reason = "factory alternatives" if possible else "resolved symbol"
         else:
-            origin = index.origin(call)
+            origin = "unknown" if products is None else index.origin(call)
             if origin == "external":
                 continue
             status = origin
@@ -442,6 +447,8 @@ class _Index:
         """Classify a miss by its binding, never by a global method-name match."""
         receiver = (call.receiver or call.name).removeprefix("await ")
         root = receiver.partition(".")[0].removesuffix("()")
+        if root.startswith("super("):
+            root = "super"
         path = call.path
         if root == "<local>":
             return "unknown"
@@ -508,9 +515,14 @@ class _Index:
         self.orders[owner] = result
         return result
 
-    def _method(self, owner: str, name: str, *, skip_owner: bool = False) -> str | None:
+    def _method(self, owner: str, name: str, *, after: str | None = None) -> str | None:
+        """Look up `name` in owner's MRO, starting past `after` for super()."""
         order = self._mro(owner) or [owner]
-        for base in order[1:] if skip_owner else order:
+        if after is not None:
+            if after not in order:
+                return None
+            order = order[order.index(after) + 1 :]
+        for base in order:
             if base not in self.bases:
                 return None
             matches = self.members.get((base, name))
@@ -529,10 +541,28 @@ class _Index:
         asynchronous = (symbol.return_type or "").startswith("Awaitable[")
         return symbol if asynchronous == expr.startswith("await ") else None
 
-    def products(self, call: Call) -> set[str]:
-        """Only follow explicit constructor alternatives, never all subclasses."""
+    def products(self, call: Call) -> set[str] | None:
+        """Classes from explicit constructor alternatives, never all subclasses.
+
+        Empty means no factory is involved. None means a factory offered several
+        classes and a later step in the chain could not be followed for all of them.
+        """
         if not call.receiver or not call.receiver.endswith("()"):
             return set()
+        inner_receiver, _, name = call.receiver.removesuffix("()").rpartition(".")
+        if inner_receiver:
+            inner = self.products(Call(call.path, call.scope, inner_receiver, name, 0))
+            if inner is None:
+                return None
+            if len(inner) > 1:
+                results: set[str] = set()
+                for owner in inner:
+                    method = self._method(owner, name)
+                    result = self._result(method, owner) if method else None
+                    if result not in self.bases:
+                        return None
+                    results.add(result)
+                return results
         factory = self._producer(call.path, call.scope, call.receiver)
         if not factory or not factory.returned_classes:
             return set()
@@ -580,7 +610,11 @@ class _Index:
                 return None
             hint = slots[int(index)]
         if hint == "Self":
-            return producer.parent
+            # The awaited object is the receiver, not the method's declaring class.
+            receiver = expr.removeprefix("await ").removesuffix("()").rpartition(".")[0]
+            if not receiver:
+                return None
+            return self._receiver(call.path, call.scope, receiver)[0]
         return self.lookup(producer.path, hint)
 
     def _result(self, target: str, owner: str | None) -> str | None:
@@ -616,38 +650,55 @@ class _Index:
         if call.receiver.startswith("await ") or call.receiver.endswith("]"):
             owner = self._projected_owner(call, call.receiver)
             return self._method(owner, call.name) if owner in self.bases else None
-        root, *steps = call.receiver.split(".")
-        skip = root == "super()"
-        if root in ("self", "cls") or skip:
-            owner = self.parent.get(call.scope)
+        if "." not in call.receiver:
+            module = self.module_of(call.path, call.receiver)
+            if module is not None:
+                target = _one(self.in_file.get((module, call.name), []))
+                if target and self.symbols[target].kind == "instance":
+                    return None
+                return target
+        owner, after = self._receiver(call.path, call.scope, call.receiver)
+        if owner not in self.bases:
+            return None
+        return self._method(owner, call.name, after=after)
+
+    def _receiver(
+        self, path: str, scope: str, receiver: str
+    ) -> tuple[str | None, str | None]:
+        """The class a receiver holds, and the class a super() lookup starts after."""
+        root, *steps = receiver.split(".")
+        after = None
+        if root in ("self", "cls", "super()"):
+            owner = self.parent.get(scope)
+            after = owner if root == "super()" else None
+        elif root.startswith("super("):
+            owner = self.parent.get(scope)
+            after = self.lookup(path, root[6:-1])
+            if after is None:
+                return None, None
         elif root.endswith("()"):
-            target = self.lookup(call.path, root[:-2])
+            target = self.lookup(path, root[:-2])
             owner = self._result(target, None) if target else None
         else:
-            module = self.module_of(call.path, root)
+            module = self.module_of(path, root)
             if module is not None:
                 if not steps:
-                    target = _one(self.in_file.get((module, call.name), []))
-                    if target and self.symbols[target].kind == "instance":
-                        return None
-                    return target
+                    return None, None
                 first = steps.pop(0)
                 owner = _one(self.in_file.get((module, first.removesuffix("()")), []))
                 if owner and first.endswith("()"):
                     owner = self._result(owner, None)
             else:
-                owner = self.lookup(call.path, root)
+                owner = self.lookup(path, root)
             if owner and self.symbols[owner].kind == "instance":
                 owner = self._instance_owner(owner)
         for step in steps:
             if owner not in self.bases or not step.endswith("()"):
-                return None
-            target = self._method(owner, step[:-2], skip_owner=skip)
+                return None, None
+            target = self._method(owner, step[:-2], after=after)
             owner = self._result(target, owner) if target else None
-            skip = False
-        if owner not in self.bases:
-            return None
-        return self._method(owner, call.name, skip_owner=skip)
+            after = None
+        return owner, after
 
     def lookup(self, path: str, name: str) -> str | None:
         local = self.in_file.get((path, name))

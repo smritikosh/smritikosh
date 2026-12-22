@@ -118,6 +118,11 @@ def test_finds_nothing_for_an_unknown_name(reader: DuckDBSourceReader) -> None:
     assert reader.find_symbols("missing") == []
 
 
+def test_module_instances_are_not_impact_targets(reader: DuckDBSourceReader) -> None:
+    assert reader.find_symbols("log") == []
+    assert reader.find_symbols("app/calls.py:log") == []
+
+
 def test_lists_direct_callers_with_every_call_line(
     reader: DuckDBSourceReader,
 ) -> None:

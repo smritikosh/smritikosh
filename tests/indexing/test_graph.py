@@ -156,6 +156,24 @@ def test_should_follow_inherited_methods_and_super_in_python_order() -> None:
     }
 
 
+def test_explicit_super_starts_after_the_named_class() -> None:
+    edges = _edges(
+        {
+            "a.py": """
+            class Root:
+                def f(self): ...
+            class Middle(Root):
+                def f(self): ...
+            class Child(Middle):
+                def run(self): super(Middle, self).f()
+                def unknown(self, other): super(Middle, other).f()
+                def missing(self): super(Elsewhere, self).f()
+            """
+        }
+    )
+    assert edges == {("a.py:Child.run", "a.py:Root.f")}
+
+
 def test_should_not_guess_through_unknown_bases_or_cycles() -> None:
     edges = _edges(
         {
@@ -349,6 +367,56 @@ def test_factory_choices_are_possible_not_confirmed() -> None:
     }
 
 
+def test_factory_choices_stay_possible_through_fluent_chains() -> None:
+    graph = _graph(
+        "a.py",
+        """
+        class Base:
+            def prepare(self): return self
+            def run(self): ...
+        class A(Base):
+            def run(self): ...
+        class B(Base):
+            def run(self): ...
+        def choose(flag) -> Base: return A() if flag else B()
+        def invoke(flag): choose(flag).prepare().prepare().run()
+        def opaque(flag): choose(flag).unknown().run()
+        """,
+    )
+    sites = []
+    edges = resolve({"a.py"}, *graph, sites=sites)
+    assert {(e.src, e.dst, e.possible) for e in edges if e.dst.endswith("run")} == {
+        ("a.py:invoke", "a.py:A.run", True),
+        ("a.py:invoke", "a.py:B.run", True),
+    }
+    [opaque] = [
+        s for s in sites if s.caller == "a.py:opaque" and s.name.endswith("run")
+    ]
+    assert (opaque.status, opaque.targets) == ("unknown", [])
+
+
+def test_awaited_self_keeps_the_receiver_class() -> None:
+    edges = _edges(
+        {
+            "a.py": """
+            class Base:
+                async def get(self): return self
+                def act(self): ...
+            class Impl(Base):
+                def act(self): ...
+                async def run(self): (await self.get()).act()
+                async def parent(self): (await super().get()).act()
+            async def outside(impl: Impl): (await impl.get()).act()
+            """
+        }
+    )
+    assert {(src, dst) for src, dst in edges if dst.endswith("act")} == {
+        ("a.py:Impl.run", "a.py:Impl.act"),
+        ("a.py:Impl.parent", "a.py:Impl.act"),
+        ("a.py:outside", "a.py:Impl.act"),
+    }
+
+
 def test_factory_can_select_a_class_or_return_a_callable() -> None:
     graph = _graph(
         "a.py",
@@ -498,6 +566,38 @@ def test_should_resolve_methods_on_elements_of_typed_collections() -> None:
         ("app.py:run", "models.py:Metric.reset"),
         ("app.py:run", "models.py:Metric.update"),
     }
+
+
+def test_conflicting_collection_types_make_loop_items_unknown() -> None:
+    edges = _edges(
+        {
+            "a.py": """
+            class A:
+                def save(self): ...
+            class B:
+                def save(self): ...
+            def branches(flag):
+                if flag:
+                    rows: list[A] = []
+                else:
+                    rows: list[B] = []
+                for row in rows: row.save()
+            def untyped_then_typed(flag, other, items: list[A]):
+                if flag:
+                    rows = other
+                else:
+                    rows: list[A] = items
+                for row in rows: row.save()
+            def consistent(flag):
+                if flag:
+                    rows: list[A] = []
+                else:
+                    rows: list[A] = [A()]
+                for row in rows: row.save()
+            """
+        }
+    )
+    assert {src for src, dst in edges if dst.endswith("save")} == {"a.py:consistent"}
 
 
 def test_loop_types_do_not_leak_between_loops() -> None:
