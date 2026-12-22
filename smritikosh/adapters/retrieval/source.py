@@ -593,11 +593,12 @@ class DuckDBSourceReader(SourceReader):
             args,
         )
         report: dict[str, object] = {
+            # Files with call-graph facts, whichever languages provide them.
             "files": [
                 r[0]
                 for r in self._graph_query(
-                    "SELECT path FROM file_hashes "
-                    "WHERE ends_with(path, '.py') ORDER BY path",
+                    "SELECT path FROM symbols UNION SELECT path FROM imports "
+                    "ORDER BY path",
                     [],
                 )
             ]

@@ -71,6 +71,7 @@ def test_should_list_agent_facing_tool_usage_as_toon() -> None:
         "chunks",
         "chunks",
         "impact",
+        "impact",
     ]
     assert (
         payload["tools"][0]["usage"] == "smritikosh explore search QUERY... "

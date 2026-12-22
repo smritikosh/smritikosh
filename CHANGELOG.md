@@ -17,6 +17,7 @@ heading is renamed to the version and a fresh `Unreleased` opens above it.
   in the caller (`--direction out`), not unrelated uses of a name across the repo.
   Add `--class-helpers` to get `class_helpers`, a mapping from method IDs to
   the methods they reach through confirmed calls within the same declaring class.
+  `explore tools` lists `--call-sites` and `--include-possible`.
 - Python `explore impact` follows inherited methods, `super()` and
   `super(Class, self)`, local and
   injected instances, typed returns, fluent chains, typed loop elements, shared

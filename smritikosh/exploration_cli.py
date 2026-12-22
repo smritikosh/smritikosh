@@ -262,10 +262,23 @@ def _tools_payload() -> dict[str, object]:
                 "purpose": "List callers or callees of a Python definition.",
                 "usage": (
                     "smritikosh explore impact NAME [--direction in|out] "
-                    "[--depth N] [--db-path PATH]"
+                    "[--depth N] [--include-possible] [--db-path PATH]"
                 ),
                 "returns": (
-                    "TOON rows: depth,symbol,call_path,call_lines,start_line,end_line"
+                    "TOON rows: depth,symbol,call_path,call_lines,start_line,"
+                    "end_line[,possible]"
+                ),
+            },
+            {
+                "name": "impact",
+                "purpose": "Export direct calls with resolution status as JSON.",
+                "usage": (
+                    "smritikosh explore impact [NAME] --call-sites "
+                    "[--class-helpers] [--db-path PATH]"
+                ),
+                "returns": (
+                    "JSON: files,symbols,sites[caller,line,column,name,status,"
+                    "reason,targets],truncated[,class_helpers]"
                 ),
             },
         ],
@@ -346,6 +359,11 @@ def _echo_tools_prose() -> None:
     click.echo("List the callers (in) or callees (out) of a Python definition:")
     click.echo(
         "   smritikosh explore impact NAME [--direction in|out] [--depth N] "
+        "[--include-possible] [--db-path PATH]"
+    )
+    click.echo("Export direct calls with their resolution status as JSON:")
+    click.echo(
+        "   smritikosh explore impact [NAME] --call-sites [--class-helpers] "
         "[--db-path PATH]"
     )
     click.echo()
