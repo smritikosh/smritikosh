@@ -47,8 +47,14 @@ def extract_file(parsed: ParsedFile, captures: list[Capture]) -> FileGraph:
     symbols, spans, nodes = definitions(parsed.path, captures)
     _describe_definitions(symbols, nodes)
     walker = _FileWalker(parsed, symbols, spans)
-    for _, match in QueryCursor(query).matches(parsed.tree.root_node):
-        walker.visit(match)
+    matches = [match for _, match in QueryCursor(query).matches(parsed.tree.root_node)]
+    # A comprehension's body precedes its `for`, so inner names come first.
+    for match in matches:
+        if "inner" in match:
+            walker.record_inner_names(match)
+    for match in matches:
+        if "inner" not in match:
+            walker.visit(match)
     return walker.finish()
 
 
@@ -73,6 +79,8 @@ class _FileWalker:
         self.fields: dict[_Key, set[str | None]] = defaultdict(set)
         #: The single top-level assignment of a module name, or None if unstable.
         self.module_globals: dict[str, Node | None] = {}
+        #: Byte ranges of the lambdas and comprehensions that bind a name.
+        self.inner_names: dict[_Key, list[tuple[int, int]]] = defaultdict(list)
         self.calls: list[Call] = []
         self.imports: list[Import] = []
 
@@ -82,6 +90,8 @@ class _FileWalker:
             self._on_unpack(match)
         elif "loop" in match:
             self._on_loop(match)
+        elif "untyped" in match:
+            self._on_untyped_names(match)
         elif "binding" in match:
             self._on_binding(match)
         elif "import" in match:
@@ -153,6 +163,8 @@ class _FileWalker:
         """
         prefix = "await " if receiver.startswith("await ") else ""
         root, dot, rest = receiver.removeprefix(prefix).partition(".")
+        if self._hidden_by_inner_name(scope, root, node):
+            return f"<local>.{receiver}"
         key = (scope, root)
         if key not in self.locals:
             return receiver
@@ -167,11 +179,18 @@ class _FileWalker:
     def _callable_local(
         self, scope: str, name: str, node: Node
     ) -> tuple[str | None, str]:
-        """`handler = make(); handler()` calls the product's `__call__`."""
-        end, value = self.locals.get((scope, name), (0, None))
+        """`handler = make(); handler()` calls the product's `__call__`.
+
+        Any other local, such as a parameter, hides a same-named function.
+        """
+        if self._hidden_by_inner_name(scope, name, node):
+            return "<local>", name
+        if (scope, name) not in self.locals:
+            return None, name
+        end, value = self.locals[scope, name]
         if end <= node.start_byte and value and value.endswith("()"):
             return value, "__call__"
-        return None, name
+        return "<local>", name
 
     # ── Assignments ───────────────────────────────────────────────────────────
 
@@ -232,6 +251,44 @@ class _FileWalker:
         self.module_globals[name] = (
             node if top_level and name not in self.module_globals else None
         )
+
+    # ── Names whose type is never known ───────────────────────────────────────
+
+    @sm.tracked
+    def record_inner_names(self, match: _Match) -> None:
+        """Lambda parameters and comprehension variables belong to that expression.
+
+        Inside it they hide a same-named local, module instance, function or
+        import. Outside it they do not exist.
+        """
+        node = match["inner"][0]
+        scope = self._scope(node)
+        if scope is None:
+            return
+        for name in match["local"]:
+            self.inner_names[scope, name.text.decode()].append(
+                (node.start_byte, node.end_byte)
+            )
+
+    @sm.tracked
+    def _hidden_by_inner_name(self, scope: str, name: str, node: Node) -> bool:
+        return any(
+            start <= node.start_byte and node.end_byte <= end
+            for start, end in self.inner_names.get((scope, name), ())
+        )
+
+    @sm.tracked
+    def _on_untyped_names(self, match: _Match) -> None:
+        """`as` targets, walrus names and tuple loop targets are untyped locals."""
+        node = match["untyped"][0]
+        scope = self._scope(node)
+        if scope is None:
+            return
+        for name in match["local"]:
+            key = (scope, name.text.decode())
+            self.elements.pop(key, None)
+            self.loop_ends.pop(key, None)
+            self.locals[key] = (node.start_byte, None)
 
     # ── Unpacking and loops ───────────────────────────────────────────────────
 

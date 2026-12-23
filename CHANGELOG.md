@@ -31,6 +31,9 @@ heading is renamed to the version and a fresh `Unreleased` opens above it.
 
 ### Fixed
 
+- `explore impact` no longer links a call to a same-named module-level function,
+  instance or import when the name is a parameter, lambda parameter, comprehension
+  variable, `with`/`except ... as` target, walrus name or tuple loop target.
 - Indexing no longer descends into directories excluded by the repository's
   root `.gitignore`. A normal re-index removes previously indexed copies.
 

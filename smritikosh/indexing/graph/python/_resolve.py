@@ -185,7 +185,14 @@ class _Index:
         if owner in self.orders:
             return self.orders[owner]
         self.orders[owner] = None  # A cycle or inconsistent hierarchy stays unknown.
-        parents = [base or "" for base in self.bases[owner]]
+        # Each unknown base keeps its own marker: shared markers would repeat in
+        # the C3 merge and fail it. Lookup still stops at the first marker.
+        parents = [
+            base or f"?{name}"
+            for base, name in zip(
+                self.bases[owner], self.symbols[owner].bases, strict=True
+            )
+        ]
         sequences = []
         for base in parents:
             order = self._mro(base) if base in self.bases else [base]

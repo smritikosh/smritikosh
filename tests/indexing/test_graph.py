@@ -174,6 +174,22 @@ def test_explicit_super_starts_after_the_named_class() -> None:
     assert edges == {("a.py:Child.run", "a.py:Root.f")}
 
 
+def test_unknown_bases_after_a_known_base_keep_inherited_lookup() -> None:
+    edges = _edges(
+        {
+            "a.py": """
+            class Base:
+                def helper(self): ...
+            class Svc(Base, ABC, Generic[T]):
+                def run(self): self.helper()
+            class Late(ABC, Generic[T], Base):
+                def run(self): self.helper()
+            """
+        }
+    )
+    assert edges == {("a.py:Svc.run", "a.py:Base.helper")}
+
+
 def test_should_not_guess_through_unknown_bases_or_cycles() -> None:
     edges = _edges(
         {
@@ -647,6 +663,57 @@ def test_module_instances_resolve_locally_and_through_import_aliases() -> None:
         (src, "recorders.py:Recorder.count")
         for src in ("metrics.py:local", "client.py:send", "client.py:receive")
     }
+
+
+def test_names_bound_inside_a_function_hide_module_level_names() -> None:
+    edges = _edges(
+        {
+            "user.py": "def save(): ...",
+            "a.py": """
+            import user
+            class A:
+                def run(self): ...
+            repo = A()
+            err = A()
+            def send(): ...
+            def caught():
+                try: pass
+                except Exception as err: err.run()
+            def mapped(items): map(lambda repo: repo.run(), items)
+            def comprehended(users): [user.save() for user in users]
+            def generated(items): list(repo.run() for _, repo in items)
+            def keyed(items): {k: repo.run() for k, repo in items}
+            def opened():
+                with open("x") as repo: repo.run()
+            def looped(items):
+                for _, repo in items: repo.run()
+            def assigned(get):
+                if (repo := get()): repo.run()
+            def called(send): send()
+            def lambda_called(items): map(lambda send: send(), items)
+            """,
+        }
+    )
+    assert edges == set()
+
+
+def test_expression_names_do_not_leak_outside_the_expression() -> None:
+    edges = _edges(
+        {
+            "a.py": """
+            class A:
+                def run(self): ...
+            repo = A()
+            def after(items):
+                map(lambda repo: repo, items)
+                repo.run()
+            def before(users):
+                repo.run()
+                [repo for repo in users]
+            """
+        }
+    )
+    assert edges == {("a.py:after", "a.py:A.run"), ("a.py:before", "a.py:A.run")}
 
 
 def test_module_instances_require_unambiguous_class_bindings() -> None:
