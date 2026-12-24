@@ -29,35 +29,50 @@ def resolve_calls(
     for call in calls:
         products = index.products(call)
         possible = len(products or ()) > 1
-        destinations = _destinations(index, call, products)
+        declared = _declarations(index, call, products)
+        destinations = sorted(
+            t for t in declared if "abstract" not in _traits(index.symbols[t])
+        )
         edges.extend(
             Edge(call.scope, dst, call.path, call.line, possible)
             for dst in destinations
         )
-        if sites is not None and (site := _site(index, call, destinations, products)):
+        if sites is not None and (
+            site := _site(index, call, destinations, products, abstract=bool(declared))
+        ):
             sites.append(site)
     return edges
 
 
-def _destinations(index: _Index, call: Call, products: set[str] | None) -> list[str]:
-    """Every factory alternative when a factory is involved, else the one target."""
+def _declarations(index: _Index, call: Call, products: set[str] | None) -> set[str]:
+    """Every factory alternative when a factory is involved, else the one target.
+
+    Abstract declarations are included; they type a result but are not edges.
+    """
     if products is None:
-        return []  # Several candidates, but no static way to follow them.
+        return set()  # Several candidates, but no static way to follow them.
     if products:
         targets = {index.method(owner, call.name) for owner in products}
     else:
         targets = {index.target(call)}
-    return sorted(t for t in targets if t)
+    return {t for t in targets if t}
 
 
 def _site(
-    index: _Index, call: Call, destinations: list[str], products: set[str] | None
+    index: _Index,
+    call: Call,
+    destinations: list[str],
+    products: set[str] | None,
+    *,
+    abstract: bool,
 ) -> CallSite | None:
     """Label one occurrence. Calls into external code are not reported."""
     if destinations:
         possible = len(products or ()) > 1
         status = "possible" if possible else "resolved_internal"
         reason = "factory alternatives" if possible else "resolved symbol"
+    elif abstract:
+        status, reason = "unresolved_internal", "abstract declaration only"
     else:
         status = "unknown" if products is None else index.origin(call)
         if status == "external":
@@ -98,7 +113,7 @@ class _Index:
         self.roots = {name.partition(".")[0] for name in self.modules}
         self.from_imports, self.aliases = _import_tables(imports)
         self.bases = {
-            s.id: [self.lookup(s.path, name) for name in s.bases]
+            s.id: [self.lookup(s.path, name) for name in _bases(s)]
             for s in symbols
             if s.kind == "class"
         }
@@ -190,7 +205,7 @@ class _Index:
         parents = [
             base or f"?{name}"
             for base, name in zip(
-                self.bases[owner], self.symbols[owner].bases, strict=True
+                self.bases[owner], _bases(self.symbols[owner]), strict=True
             )
         ]
         sequences = []
@@ -283,17 +298,20 @@ class _Index:
         symbol = self.symbols[target]
         if symbol.kind == "class":
             return target
-        if symbol.return_type == "Self":
+        if "async" in _traits(symbol):
+            return None  # A coroutine until awaited.
+        hint = symbol.facts.get("returns")
+        if hint == "Self":
             return owner
-        if symbol.return_type:
+        if isinstance(hint, str):
             # The annotation belongs to the callee, not its caller's namespace.
-            return self.lookup(symbol.path, symbol.return_type)
+            return self.lookup(symbol.path, hint)
         return None
 
     def _instance_owner(self, target: str) -> str | None:
         """The class of a module-level singleton: `metrics = Recorder()`."""
         symbol = self.symbols[target]
-        binding = symbol.return_type
+        binding = symbol.facts.get("holds")
         if not binding:
             return None
         if "." in binding:
@@ -342,26 +360,21 @@ class _Index:
     def _factory_products(self, call: Call) -> set[str]:
         """`make()` returning `A()` or `B()`, possibly through a class selector."""
         factory = self._producer(call.path, call.scope, call.receiver or "")
-        if not factory or not factory.returned_classes:
-            return set()
-        owners: set[str] = set()
-        for product in factory.returned_classes:
-            if not product.endswith("()"):
+        if not factory or "selects" in factory.facts:
+            return set()  # Handing back a class is not building an instance.
+        choices = [(factory.path, name) for name in factory.facts.get("constructs", [])]
+        for expr in factory.facts.get("constructs_selected", []):
+            selector = self._producer(factory.path, factory.id, expr + "()")
+            selected = selector.facts.get("selects") if selector else None
+            if not selector or not selected or "constructs" in selector.facts:
                 return set()
-            if product.endswith("()()"):
-                selector = self._producer(factory.path, factory.id, product[:-2])
-                if not selector or not selector.returned_classes:
-                    return set()
-                names = selector.returned_classes
-                path = selector.path
-            else:
-                names = [product[:-2]]
-                path = factory.path
-            for name in names:
-                owner = self.lookup(path, name)
-                if owner not in self.bases:
-                    return set()
-                owners.add(owner)
+            choices += [(selector.path, name) for name in selected]
+        owners: set[str] = set()
+        for path, name in choices:
+            owner = self.lookup(path, name)
+            if owner not in self.bases:
+                return set()
+            owners.add(owner)
         return owners
 
     def _producer(self, path: str, scope: str, expr: str) -> Symbol | None:
@@ -373,7 +386,7 @@ class _Index:
         if not target:
             return None
         symbol = self.symbols[target]
-        asynchronous = (symbol.return_type or "").startswith("Awaitable[")
+        asynchronous = "async" in _traits(symbol)
         return symbol if asynchronous == expr.startswith("await ") else None
 
     # ── Awaited results and tuple slots ───────────────────────────────────────
@@ -384,16 +397,14 @@ class _Index:
         if not expr.endswith("()"):
             return None
         producer = self._producer(call.path, call.scope, expr)
-        if not producer or not producer.return_type:
+        if not producer:
             return None
-        hint: str | None = producer.return_type
-        if expr.startswith("await "):
-            hint = hint.removeprefix("Awaitable[")[:-1]
+        hint = producer.facts.get("returns")
         if position:
             hint = _tuple_slot(hint, position)
         if hint == "Self":
             return self._self_result(call, expr)
-        return self.lookup(producer.path, hint) if hint else None
+        return self.lookup(producer.path, hint) if isinstance(hint, str) else None
 
     def _self_result(self, call: Call, expr: str) -> str | None:
         """`(await self.get()).act()` holds the receiver's class, not the declarer's."""
@@ -427,9 +438,9 @@ class _Index:
         target = self.lookup(path, root)
         if target:
             symbol = self.symbols[target]
-            if symbol.kind == "instance" and symbol.return_type:
+            if symbol.kind == "instance" and (held := symbol.facts.get("holds")):
                 path = symbol.path
-                root = symbol.return_type.partition(".")[0]
+                root = held.partition(".")[0]
                 owner = self._instance_owner(target)
                 if owner in self.bases:
                     return self._class_origin(owner)
@@ -453,7 +464,7 @@ class _Index:
         for base in self._mro(owner) or [owner]:
             if base in self.bases:
                 symbol = self.symbols[base]
-                if any(self._external_import(symbol.path, b) for b in symbol.bases):
+                if any(self._external_import(symbol.path, b) for b in _bases(symbol)):
                     return "unknown"
         return "unresolved_internal"
 
@@ -480,15 +491,23 @@ class _Index:
         return False
 
 
-def _tuple_slot(hint: str, position: str) -> str | None:
-    """Slot `i` of `tuple[A,B]` for a `[i/n]` position, if the sizes agree."""
-    if not hint.startswith("tuple["):
+def _bases(symbol: Symbol) -> list[str]:
+    """Parent class names as written, resolved against the defining file."""
+    return symbol.facts.get("bases", [])
+
+
+def _traits(symbol: Symbol) -> list[str]:
+    return symbol.facts.get("traits", [])
+
+
+def _tuple_slot(hint: object, position: str) -> str | None:
+    """Slot `i` of a `[A, B]` result for a `[i/n]` position, if the sizes agree."""
+    if not isinstance(hint, list):
         return None
-    slots = hint[6:-1].split(",")
     index, _, size = position.removesuffix("]").partition("/")
-    if size != str(len(slots)) or not index.isdigit() or int(index) >= len(slots):
+    if size != str(len(hint)) or not index.isdigit() or int(index) >= len(hint):
         return None
-    return slots[int(index)]
+    return hint[int(index)]
 
 
 def _import_tables(

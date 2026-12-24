@@ -38,10 +38,10 @@ class Symbol:
     start_line: int
     end_line: int
     parent: str | None
-    # Local names, resolved against the defining file's imports on each run.
-    bases: list[str] = field(default_factory=list)
-    return_type: str | None = None
-    returned_classes: list[str] = field(default_factory=list)
+    #: Resolution hints owned by the language graph that wrote them, e.g.
+    #: ``{"bases": ["Base"], "returns": "Repo", "traits": ["abstract"]}``.
+    #: Shared key names are documented on ``LanguageGraph``.
+    facts: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass

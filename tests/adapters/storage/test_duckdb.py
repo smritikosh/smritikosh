@@ -409,9 +409,11 @@ def test_replace_graph_replaces_the_rows_of_that_path_only(
 def test_load_graph_round_trips_every_field(adapter: DuckDBAdapter) -> None:
     graph = _graph("a.py", "run")
     graph[0][0].parent = "a.py:Owner"
-    graph[0][0].bases = ["Parent", "Mixin"]
-    graph[0][0].return_type = "Base"
-    graph[0][0].returned_classes = ["First", "Second"]
+    graph[0][0].facts = {
+        "returns": ["Base", "?"],
+        "constructs": ["First", "Second"],
+        "traits": ["abstract", "async"],
+    }
 
     adapter.replace_graph("a.py", *graph)
 
@@ -430,6 +432,30 @@ def test_upgrade_preserves_symbols_without_type_information() -> None:
         adapter = DuckDBAdapter(con=con)
         assert adapter.load_graph()[0] == [
             Symbol("f", "f", "function", "a", 1, 2, None)
+        ]
+
+
+def test_upgrade_replaces_typed_columns_with_empty_facts() -> None:
+    with duckdb.connect(":memory:") as con:
+        con.execute(
+            "CREATE TABLE symbols (id TEXT PRIMARY KEY, name TEXT, kind TEXT, "
+            "path TEXT, start_line INTEGER, end_line INTEGER, parent TEXT, "
+            "bases TEXT[], return_type TEXT, returned_classes TEXT[])"
+        )
+        con.execute(
+            "INSERT INTO symbols VALUES "
+            "('C', 'C', 'class', 'a', 1, 2, NULL, ['Base'], NULL, [])"
+        )
+        adapter = DuckDBAdapter(con=con)
+        adapter.replace_graph(
+            "b",
+            [Symbol("g", "g", "function", "b", 1, 2, None, {"returns": "R"})],
+            [],
+            [],
+        )
+        assert adapter.load_graph()[0] == [
+            Symbol("C", "C", "class", "a", 1, 2, None),
+            Symbol("g", "g", "function", "b", 1, 2, None, {"returns": "R"}),
         ]
 
 

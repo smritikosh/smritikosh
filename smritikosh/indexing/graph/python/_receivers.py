@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from typing import Any
 
 from tree_sitter import Node
 
@@ -86,8 +87,8 @@ def unpack(targets: Node, rhs: Node | None) -> Iterator[tuple[str, str | None]]:
             yield name.text.decode(), values[i] if len(values) == len(names) else None
 
 
-def _tuple_hint(node: Node | None) -> str | None:
-    """Keep slot boundaries even when a type is nested or unknown."""
+def _tuple_hint(node: Node | None) -> list[str] | None:
+    """Keep slot boundaries even when a type is nested or unknown ("?")."""
     if not node or not node.named_child_count:
         return None
     generic = node.named_child(0)
@@ -101,8 +102,7 @@ def _tuple_hint(node: Node | None) -> str | None:
         return None
     if any(n.text == b"..." for n in parts):
         return None
-    slots = [annotation(n) or "?" for n in parts if n.type != "comment"]
-    return "tuple[" + ",".join(slots) + "]"
+    return [annotation(n) or "?" for n in parts if n.type != "comment"]
 
 
 @sm.tracked
@@ -133,10 +133,13 @@ def _alternatives(value: Node) -> Iterator[Node]:
 
 
 @sm.tracked
-def return_facts(function: Node) -> tuple[str | None, list[str]]:
-    """Keep class selectors (A) distinct from factory products (A())."""
+def return_facts(function: Node) -> dict[str, Any]:
+    """`returns`, `async`, and the classes a function builds or hands back.
+
+    `return A()` constructs A; `return A` selects the class A itself.
+    """
     result = function.child_by_field_name("return_type")
-    hint = annotation(result) or _tuple_hint(result)
+    hint: str | list[str] | None = annotation(result) or _tuple_hint(result)
     values = [
         expression(value)
         for node in returns(function)
@@ -146,11 +149,20 @@ def return_facts(function: Node) -> tuple[str | None, list[str]]:
     if values and all(v == "self" for v in values):
         hint = hint or "Self"
         values = []
+    facts: dict[str, Any] = {}
+    if hint:
+        facts["returns"] = hint
     if function.child_count and function.child(0).type == "async":
-        hint = f"Awaitable[{hint or '?'}]"
+        facts["traits"] = ["async"]
     if not all(v and v.removesuffix("()").isidentifier() for v in values):
-        return hint, []
-    return hint, sorted({v for v in values if v})
+        return facts
+    constructs = sorted({v[:-2] for v in values if v and v.endswith("()")})
+    selects = sorted({v for v in values if v and not v.endswith("()")})
+    if constructs:
+        facts["constructs"] = constructs
+    if selects:
+        facts["selects"] = selects
+    return facts
 
 
 def _unwrap(text: str) -> str:

@@ -20,10 +20,16 @@ class LanguageGraph(ABC):
     not invalidate files indexed before the edit. ``resolve`` runs over all of
     the language's stored files on every index run and needs no tracking.
 
-    ``Call.receiver``, ``Symbol.bases``, ``Symbol.return_type`` and
-    ``Symbol.returned_classes`` are stored as strings whose notation belongs to
-    the language: ``extract`` writes them and only the same ``resolve`` reads
-    them.
+    ``Call.receiver`` and ``Symbol.facts`` use a notation that belongs to the
+    language: ``extract`` writes them and only the same ``resolve`` reads them.
+    A language may add any key to ``facts``. These keys mean the same in every
+    language, so code outside a graph may rely on them:
+
+    - ``traits``: flags such as ``"abstract"`` (a declaration that is never
+      the code that runs) or ``"async"``.
+    - ``returns``: the declared result type; a list for several values.
+    - ``constructs``: the concrete types a factory builds.
+    - ``holds``: the type of a module-level instance.
     """
 
     #: The router's language name for the files this graph extracts.

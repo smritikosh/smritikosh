@@ -163,11 +163,15 @@ class _FileWalker:
         """
         prefix = "await " if receiver.startswith("await ") else ""
         root, dot, rest = receiver.removeprefix(prefix).partition(".")
-        if self._hidden_by_inner_name(scope, root, node):
+        name = root.partition("(")[0].partition("[")[0]
+        if self._hidden_by_inner_name(scope, name, node):
             return f"<local>.{receiver}"
-        key = (scope, root)
+        key = (scope, name)
         if key not in self.locals:
             return receiver
+        if name != root:
+            # Calling a local's value is never the same-named module function.
+            return f"<local>.{receiver}"
         end, value = self.locals[key]
         inside = key not in self.loop_ends or node.end_byte <= self.loop_ends[key]
         if inside and end <= node.start_byte and value:
@@ -212,7 +216,8 @@ class _FileWalker:
         """A constructor call, an annotation, or another local: `b = a`."""
         value = _assigned_type(node)
         if value and value.endswith("()"):
-            return self._bind_receiver(scope, value, node)
+            bound = self._bind_receiver(scope, value, node)
+            return None if bound.startswith("<local>") else bound
         rhs = node.child_by_field_name("right")
         if value is None and rhs and rhs.type == "identifier":
             return self.locals.get((scope, rhs.text.decode()), (0, None))[1]
@@ -356,11 +361,19 @@ class _FileWalker:
         A factory can instantiate a class chosen by a separate selector.
         """
         for symbol in self.symbols:
-            for pos, product in enumerate(symbol.returned_classes):
-                name = product.removesuffix("()")
+            constructs = []
+            for name in symbol.facts.get("constructs", []):
                 _, binding = self.locals.get((symbol.id, name), (0, None))
                 if binding and binding.endswith("()"):
-                    symbol.returned_classes[pos] = binding + product[len(name) :]
+                    symbol.facts.setdefault("constructs_selected", []).append(
+                        binding[:-2]
+                    )
+                else:
+                    constructs.append(name)
+            if constructs:
+                symbol.facts["constructs"] = constructs
+            else:
+                symbol.facts.pop("constructs", None)
 
     @sm.tracked
     def _scope(self, node: Node) -> str | None:
@@ -375,9 +388,40 @@ def _describe_definitions(symbols: list[Symbol], nodes: dict[str, Node]) -> None
         node = nodes[symbol.id]
         definition = node.child_by_field_name("definition") or node
         if symbol.kind == "class":
-            symbol.bases = _class_bases(definition)
-        else:
-            symbol.return_type, symbol.returned_classes = return_facts(definition)
+            if bases := _class_bases(definition):
+                symbol.facts["bases"] = bases
+            continue
+        symbol.facts = return_facts(definition)
+        if symbol.kind == "method" and _is_abstract(node, definition):
+            symbol.facts.setdefault("traits", []).append("abstract")
+
+
+@sm.tracked
+def _is_abstract(node: Node, definition: Node) -> bool:
+    """`@abstractmethod`, or a body that only raises NotImplementedError."""
+    for decorator in node.children:
+        if decorator.type == "decorator" and decorator.named_child_count:
+            name = decorator.named_child(0).text.decode().partition("(")[0]
+            if name.rpartition(".")[2] == "abstractmethod":
+                return True
+    body = definition.child_by_field_name("body")
+    statements = [n for n in body.named_children if n.type != "comment"] if body else []
+    if statements and _is_docstring(statements[0]):
+        statements = statements[1:]
+    if len(statements) != 1 or statements[0].type != "raise_statement":
+        return False
+    raised = statements[0].named_child(0) if statements[0].named_child_count else None
+    if raised is not None and raised.type == "call":
+        raised = raised.child_by_field_name("function")
+    return raised is not None and raised.text == b"NotImplementedError"
+
+
+@sm.tracked
+def _is_docstring(statement: Node) -> bool:
+    """Grammar versions differ on wrapping a bare string in expression_statement."""
+    if statement.type == "expression_statement" and statement.named_child_count:
+        statement = statement.named_child(0)
+    return statement.type == "string"
 
 
 @sm.tracked
@@ -418,7 +462,7 @@ def _module_instances(
                 start_line=node.start_point[0] + 1,
                 end_line=node.end_point[0] + 1,
                 parent=None,
-                return_type=value.removesuffix("()"),
+                facts={"holds": value.removesuffix("()")},
             )
         )
     return instances

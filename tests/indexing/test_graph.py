@@ -411,6 +411,130 @@ def test_factory_choices_stay_possible_through_fluent_chains() -> None:
     assert (opaque.status, opaque.targets) == ("unknown", [])
 
 
+_ABSTRACT_PERSISTERS = """
+from abc import ABC, abstractmethod
+
+class BasePersister(ABC):
+    @abstractmethod
+    def persist(self): ...
+    def flush(self): ...
+class LegacyPersister:
+    def persist(self):
+        \"\"\"Subclasses write the rows.\"\"\"
+        raise NotImplementedError("subclass")
+class AsyncPersister(BasePersister):
+    def persist(self): super().persist()
+class SyncPersister(BasePersister):
+    def persist(self): ...
+def make(flag) -> BasePersister:
+    return AsyncPersister() if flag else SyncPersister()
+"""
+
+
+def test_injected_abstract_dependency_is_not_a_confirmed_target() -> None:
+    graph = _graph(
+        "a.py",
+        _ABSTRACT_PERSISTERS
+        + """
+class Preprocessor:
+    def __init__(self, persister: BasePersister, legacy: LegacyPersister):
+        self.persister = persister
+        self.legacy = legacy
+    def save(self): self.persister.persist()
+    def flush(self): self.persister.flush()
+    def legacy_save(self): self.legacy.persist()
+""",
+    )
+    sites = []
+    edges = resolve({"a.py"}, *graph, sites=sites)
+    assert {(e.src, e.dst) for e in edges if "Preprocessor" in e.src} == {
+        ("a.py:Preprocessor.flush", "a.py:BasePersister.flush"),
+    }
+    status = {
+        s.caller: (s.status, s.targets)
+        for s in sites
+        if s.name.endswith("persist") and s.caller != "a.py:AsyncPersister.persist"
+    }
+    assert status == {
+        "a.py:Preprocessor.save": ("unresolved_internal", []),
+        "a.py:Preprocessor.legacy_save": ("unresolved_internal", []),
+    }
+
+
+def test_super_call_into_an_abstract_declaration_is_not_confirmed() -> None:
+    edges = _edges({"a.py": _ABSTRACT_PERSISTERS})
+    assert not {dst for src, dst in edges if src == "a.py:AsyncPersister.persist"}
+
+
+def test_factory_over_an_abstract_base_keeps_concrete_alternatives() -> None:
+    graph = _graph(
+        "a.py",
+        _ABSTRACT_PERSISTERS + "def run(flag): make(flag).persist()\n",
+    )
+    edges = resolve({"a.py"}, *graph)
+    assert {(e.dst, e.possible) for e in edges if e.src == "a.py:run"} == {
+        ("a.py:make", False),
+        ("a.py:AsyncPersister.persist", True),
+        ("a.py:SyncPersister.persist", True),
+    }
+
+
+_SHADOWED_FACTORY = """
+class A:
+    def run(self): ...
+class B:
+    def run(self): ...
+def make():
+    return A()
+"""
+
+
+def test_shadowed_factory_does_not_confirm_a_chained_call() -> None:
+    graph = _graph(
+        "a.py",
+        _SHADOWED_FACTORY
+        + """
+def execute(make):
+    make().run()
+def inline():
+    (lambda make: make().run())(lambda: B())
+def reassigned():
+    make = lambda: B()
+    make().run()
+""",
+    )
+    sites = []
+    edges = resolve({"a.py"}, *graph, sites=sites)
+    assert {(e.src, e.dst) for e in edges if e.dst.endswith("run")} == set()
+    assert {(s.caller, s.status) for s in sites if s.name.endswith("run")} == {
+        ("a.py:execute", "unknown"),
+        ("a.py:inline", "unknown"),
+        ("a.py:reassigned", "unknown"),
+    }
+
+
+def test_shadowed_factory_does_not_type_an_assigned_result() -> None:
+    graph = _graph(
+        "a.py",
+        _SHADOWED_FACTORY
+        + """
+def execute(make):
+    obj = make()
+    obj.run()
+def unshadowed():
+    obj = make()
+    obj.run()
+""",
+    )
+    sites = []
+    edges = resolve({"a.py"}, *graph, sites=sites)
+    assert {(e.src, e.dst) for e in edges if e.dst.endswith("run")} == {
+        ("a.py:unshadowed", "a.py:A.run"),
+    }
+    [shadowed] = [s for s in sites if s.caller == "a.py:execute" and "run" in s.name]
+    assert (shadowed.status, shadowed.targets) == ("unknown", [])
+
+
 def test_awaited_self_keeps_the_receiver_class() -> None:
     edges = _edges(
         {

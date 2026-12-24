@@ -68,20 +68,17 @@ class DuckDBAdapter(StorageAdapter):
                 path       TEXT NOT NULL,
                 start_line INTEGER NOT NULL,
                 end_line   INTEGER NOT NULL,
-                parent     TEXT
+                parent     TEXT,
+                facts      JSON NOT NULL DEFAULT '{}'
             )
             """
         )
         # Upgrade existing graphs without dropping their chunks or vectors.
+        # Facts of older graphs stay empty until their files are re-indexed.
+        for column in ("bases", "return_type", "returned_classes"):
+            self.con.execute(f"ALTER TABLE symbols DROP COLUMN IF EXISTS {column}")
         self.con.execute(
-            "ALTER TABLE symbols ADD COLUMN IF NOT EXISTS bases TEXT[] DEFAULT []"
-        )
-        self.con.execute(
-            "ALTER TABLE symbols ADD COLUMN IF NOT EXISTS return_type TEXT"
-        )
-        self.con.execute(
-            "ALTER TABLE symbols ADD COLUMN IF NOT EXISTS "
-            "returned_classes TEXT[] DEFAULT []"
+            "ALTER TABLE symbols ADD COLUMN IF NOT EXISTS facts JSON DEFAULT '{}'"
         )
         self.con.execute(
             """
@@ -270,8 +267,8 @@ class DuckDBAdapter(StorageAdapter):
                 self.con.execute(f"DELETE FROM {table} WHERE path = ?", [path])  # noqa: S608
             if symbols:
                 self.con.executemany(
-                    "INSERT INTO symbols VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    [astuple(s) for s in symbols],
+                    "INSERT INTO symbols VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    [(*astuple(s)[:-1], json.dumps(s.facts)) for s in symbols],
                 )
             if calls:
                 self.con.executemany(
@@ -290,7 +287,10 @@ class DuckDBAdapter(StorageAdapter):
 
     def load_graph(self) -> tuple[list[Symbol], list[Call], list[Import]]:
         return (
-            [Symbol(*row) for row in self._rows("symbols")],
+            [
+                Symbol(*row[:-1], json.loads(row[-1] or "{}"))
+                for row in self._rows("symbols")
+            ],
             [Call(*row) for row in self._rows("calls")],
             [Import(*row) for row in self._rows("imports")],
         )
