@@ -31,6 +31,18 @@ def test_should_render_commands_and_citation_rule() -> None:
     assert "smritikosh.duckdb" in block
 
 
+def test_should_install_the_same_adaptive_workflow_as_explore_tools() -> None:
+    payload = _tools_payload()
+    block = render_instructions()
+
+    assert all(step["instruction"] in block for step in payload["workflow"])
+    assert "Target two calls per lookup" in block
+    assert block.index("known ranges") < block.index("`rg`") < block.index("no anchor")
+    assert "head_limit: 10" in block
+    assert "--max-results 5" in block
+    assert "before grepping" not in block
+
+
 def test_should_list_every_command_from_explore_tools() -> None:
     # Arrange
     usages = [tool["usage"] for tool in _tools_payload()["tools"]]

@@ -75,7 +75,7 @@ def test_should_list_agent_facing_tool_usage_as_toon() -> None:
     ]
     assert (
         payload["tools"][0]["usage"] == "smritikosh explore search QUERY... "
-        "--max-results 12 [--db-path PATH]"
+        "--max-results 5 [--db-path PATH]"
     )
     assert (
         payload["tools"][1]["usage"]
@@ -85,20 +85,18 @@ def test_should_list_agent_facing_tool_usage_as_toon() -> None:
     assert payload["search_standards"] == [
         {
             "parameter": "QUERY count",
-            "start_with": "4",
+            "start_with": "2",
             "guidance": "Use one distinct facet per query; never repeat synonyms.",
         },
         {
             "parameter": "QUERY facets",
-            "start_with": "flow|state|failure|tests",
+            "start_with": "topic|decision",
             "guidance": "Include exact domain nouns, events, or symbols when known.",
         },
         {
             "parameter": "--max-results",
-            "start_with": "12",
-            "guidance": (
-                "Raise to 18, then 24 only when evidence categories are missing."
-            ),
+            "start_with": "5",
+            "guidance": "Raise only for missing evidence or incomplete results.",
         },
         {
             "parameter": "--db-path",
@@ -107,26 +105,9 @@ def test_should_list_agent_facing_tool_usage_as_toon() -> None:
         },
     ]
     assert payload["agent_guidance"] == [
-        "Follow search -> chunks -> answer.",
-        "Treat search results as candidates; verify material claims with chunks.",
+        "Treat search results as candidates; verify claims against source.",
         "Batch independent reads with repeated --range and avoid overlaps.",
-        "Read relevant implementation and test bodies.",
-        (
-            "Target at most 12 Smritikosh CLI calls after tools; exceed only "
-            "to close material evidence gaps."
-        ),
-        (
-            "Trace relevant ownership, flow, conditions, and failure paths; "
-            "separate verified findings, assumptions, and unknowns."
-        ),
-        (
-            "Cite every material claim with a chunks-returned "
-            "portfolio-relative PATH:START-END."
-        ),
-        (
-            "Answer concisely with findings, flow, failure conditions, tests, "
-            "and unverified items."
-        ),
+        "Separate verified findings from assumptions and unknowns.",
     ]
     assert "do not also pass positional PATH" in payload["rules"][0]["rule"]
 
@@ -137,14 +118,17 @@ def test_should_include_agent_guidance_in_tools_prose() -> None:
 
     # Act
     result = runner.invoke(main, ["explore", "tools", "--prose"])
+    payload = toons.loads(runner.invoke(main, ["explore", "tools"]).output)
 
     # Assert
     assert result.exit_code == 0, result.output
     assert "Agent guidance:" in result.output
-    assert "Treat search results as candidates" in result.output
-    assert "Read relevant implementation and test bodies." in result.output
-    assert "portfolio-relative PATH:START-END" in result.output
-    assert "smritikosh explore impact NAME" in result.output
+    for step in payload["workflow"]:
+        assert step["instruction"] in result.output
+    for tool in payload["tools"]:
+        assert tool["usage"] in result.output
+    for instruction in payload["agent_guidance"]:
+        assert instruction in result.output
 
 
 def test_should_reject_every_removed_exploration_command(tmp_path: Path) -> None:
