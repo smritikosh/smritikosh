@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from dataclasses import replace
 
 import pytest
@@ -54,6 +56,26 @@ def test_should_restore_adapter_matching_stored_identity() -> None:
     restored = resolve_embedder(expected.identity)
 
     assert isinstance(restored, FastEmbedEmbedder)
+
+
+def test_should_restore_portable_adapter_without_unix_sockets() -> None:
+    # A fresh interpreter, because the failure happens at import time.
+    script = """
+import socket, socketserver
+for module, name in ((socket, "AF_UNIX"), (socketserver, "UnixStreamServer")):
+    if hasattr(module, name):
+        delattr(module, name)
+from smritikosh.adapters.embedder import resolve_embedder
+from smritikosh.adapters.embedder.fastembed import FastEmbedEmbedder
+restored = resolve_embedder(FastEmbedEmbedder().identity)
+assert isinstance(restored, FastEmbedEmbedder)
+"""
+
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True
+    )
+
+    assert result.returncode == 0, result.stderr
 
 
 def test_should_reject_accelerated_index_when_mps_is_unavailable(

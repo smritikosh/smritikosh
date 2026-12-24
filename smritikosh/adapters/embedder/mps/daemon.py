@@ -75,7 +75,13 @@ class _WarmHandler(socketserver.StreamRequestHandler):
         self.wfile.write(json.dumps(response).encode() + b"\n")
 
 
-class _WarmServer(socketserver.UnixStreamServer):
+# Windows has no UnixStreamServer, yet resolving any stored index imports this
+# package to read the adapter's identity. The fallback base only keeps that
+# import working; the server never runs there.
+_ServerBase = getattr(socketserver, "UnixStreamServer", socketserver.TCPServer)
+
+
+class _WarmServer(_ServerBase):
     """A serial Unix-socket server holding one loaded embedder."""
 
     embedder: MpsEmbedder | None = None
