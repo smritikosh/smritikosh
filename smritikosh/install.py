@@ -10,7 +10,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from smritikosh.constants import DEFAULT_DB_PATH
 from smritikosh.exploration_cli import _tools_payload
 
 START = "<!-- smritikosh:start -->"
@@ -26,22 +25,11 @@ class Change:
 def render_instructions() -> str:
     """Build the instruction block from the exploration workflow and commands."""
     payload = _tools_payload()
-    lines = [
-        "## Smritikosh",
-        "",
-        f"When `{DEFAULT_DB_PATH}` exists in this workspace, explore the code with "
-        "Smritikosh before grepping or reading whole files.",
-        "",
-        "Workflow:",
-    ]
+    lines = ["## Smritikosh", ""]
     for step in payload["workflow"]:
-        lines.append(f"{step['step']}. {step['action']} — {step['instruction']}")
+        lines.append(f"{step['step']}. {step['instruction']}")
     lines += ["", "Commands:"]
     lines += [f"- `{tool['usage']}`" for tool in payload["tools"]]
-    lines += [
-        "",
-        "Plain grep or file reads are fine when no index exists or for non-code files.",
-    ]
     return "\n".join(lines)
 
 

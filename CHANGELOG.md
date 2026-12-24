@@ -9,6 +9,12 @@ heading is renamed to the version and a fresh `Unreleased` opens above it.
 
 ## [Unreleased]
 
+### Changed
+
+- `smritikosh install` and `explore tools` now suggest direct reads and targeted
+  searches for known code, reserving indexed search and call tracing for unclear
+  lookups. Run `smritikosh install` again to refresh existing instructions.
+
 ## [1.1.0] - 2026-12-24
 
 ### Added

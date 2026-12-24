@@ -218,17 +218,35 @@ def _tools_payload() -> dict[str, object]:
             {
                 "step": 1,
                 "action": "search",
-                "instruction": "Pass 4-8 focused facets of one question.",
+                "instruction": (
+                    "Target two calls per lookup: locate, then verify. Skip steps "
+                    "already satisfied. Read known ranges directly. Otherwise use "
+                    "`rg` without context (production code first, `head_limit: 10` "
+                    "where supported). Match supplied names exactly. For prose or "
+                    "a miss, join distinctive fragments with `|` instead of guessing "
+                    "names. For ambiguous matches or no anchor, use the index if "
+                    f"`{DEFAULT_DB_PATH}` exists: `explore search` with two distinct "
+                    "facets or `explore impact` for callers (in) or callees (out)."
+                ),
             },
             {
                 "step": 2,
                 "action": "chunks",
-                "instruction": "Read selected search_result paths and line ranges.",
+                "instruction": (
+                    "Verify in the matching file. Combine enclosing definitions, "
+                    "conditions, assignments and returns in one focused `rg` with "
+                    "minimal context, or read small ranges. Use native reads if "
+                    "`explore chunks` misses lines. Don't reread verified lines."
+                ),
             },
             {
                 "step": 3,
                 "action": "answer",
-                "instruction": "Cite the returned PATH:START-END evidence.",
+                "instruction": (
+                    "Stop at the requested layer. Expand only for missing facts, "
+                    "including truncated results when completeness matters. "
+                    "Cite portfolio-relative PATH:START-END evidence."
+                ),
             },
         ],
         "tools": [
@@ -237,7 +255,7 @@ def _tools_payload() -> dict[str, object]:
                 "purpose": "Find relevant definitions and direct references.",
                 "usage": (
                     "smritikosh explore search QUERY... "
-                    "--max-results 12 [--db-path PATH]"
+                    "--max-results 5 [--db-path PATH]"
                 ),
                 "returns": "TOON rows: path,start_line,end_line,symbol,facets",
             },
@@ -285,22 +303,20 @@ def _tools_payload() -> dict[str, object]:
         "search_standards": [
             {
                 "parameter": "QUERY count",
-                "start_with": "4",
+                "start_with": "2",
                 "guidance": "Use one distinct facet per query; never repeat synonyms.",
             },
             {
                 "parameter": "QUERY facets",
-                "start_with": "flow|state|failure|tests",
+                "start_with": "topic|decision",
                 "guidance": (
                     "Include exact domain nouns, events, or symbols when known."
                 ),
             },
             {
                 "parameter": "--max-results",
-                "start_with": "12",
-                "guidance": (
-                    "Raise to 18, then 24 only when evidence categories are missing."
-                ),
+                "start_with": "5",
+                "guidance": "Raise only for missing evidence or incomplete results.",
             },
             {
                 "parameter": "--db-path",
@@ -309,26 +325,9 @@ def _tools_payload() -> dict[str, object]:
             },
         ],
         "agent_guidance": [
-            "Follow search -> chunks -> answer.",
-            "Treat search results as candidates; verify material claims with chunks.",
+            "Treat search results as candidates; verify claims against source.",
             "Batch independent reads with repeated --range and avoid overlaps.",
-            "Read relevant implementation and test bodies.",
-            (
-                "Target at most 12 Smritikosh CLI calls after tools; exceed only "
-                "to close material evidence gaps."
-            ),
-            (
-                "Trace relevant ownership, flow, conditions, and failure paths; "
-                "separate verified findings, assumptions, and unknowns."
-            ),
-            (
-                "Cite every material claim with a chunks-returned "
-                "portfolio-relative PATH:START-END."
-            ),
-            (
-                "Answer concisely with findings, flow, failure conditions, tests, "
-                "and unverified items."
-            ),
+            "Separate verified findings from assumptions and unknowns.",
         ],
         "rules": [
             {
@@ -337,7 +336,7 @@ def _tools_payload() -> dict[str, object]:
                     "--start-line, --end-line, or --full."
                 )
             },
-            {"rule": "Search returns locations only; use chunks to read source."},
+            {"rule": "Search returns locations only; verify against source."},
             {"rule": "TOON is the default; --toon is accepted for compatibility."},
         ],
     }
@@ -345,34 +344,20 @@ def _tools_payload() -> dict[str, object]:
 
 def _echo_tools_prose() -> None:
     """Print the exploration workflow for a human reader."""
-    click.echo("1. Search with 4-8 focused facets of one question:")
-    click.echo(
-        "   smritikosh explore search QUERY... --max-results 12 [--db-path PATH]"
-    )
-    click.echo("2. Read selected ranges (repeat --range to batch reads):")
-    click.echo(
-        "   smritikosh explore chunks --range PATH START END "
-        "[--range PATH START END ...] [--db-path PATH]"
-    )
-    click.echo("3. Cite the returned PATH:START-END evidence.")
-    click.echo()
-    click.echo("List the callers (in) or callees (out) of a Python definition:")
-    click.echo(
-        "   smritikosh explore impact NAME [--direction in|out] [--depth N] "
-        "[--include-possible] [--db-path PATH]"
-    )
-    click.echo("Export direct calls with their resolution status as JSON:")
-    click.echo(
-        "   smritikosh explore impact [NAME] --call-sites [--class-helpers] "
-        "[--db-path PATH]"
-    )
+    payload = _tools_payload()
+    for step in payload["workflow"]:
+        click.echo(f"{step['step']}. {step['instruction']}")
+    for tool in payload["tools"]:
+        click.echo()
+        click.echo(tool["purpose"])
+        click.echo(f"   {tool['usage']}")
     click.echo()
     click.echo("Agent guidance:")
-    for instruction in _tools_payload()["agent_guidance"]:
+    for instruction in payload["agent_guidance"]:
         click.echo(f"- {instruction}")
     click.echo()
-    click.echo("Do not combine --range with positional PATH, line options, or --full.")
-    click.echo("TOON is the default output format.")
+    for rule in payload["rules"]:
+        click.echo(rule["rule"])
 
 
 @click.group()
@@ -437,7 +422,7 @@ def hybrid_search(
     prose: bool,
     toon: bool,  # noqa: ARG001
 ) -> None:
-    """Search one question's facets; pass 4-8 focused QUERY values.
+    """Search one question's facets; start with two distinct QUERY values.
 
     Dense and BM25 candidates are fused with Reciprocal Rank Fusion, reserved
     for facet coverage, selected for diversity, and expanded to complete
