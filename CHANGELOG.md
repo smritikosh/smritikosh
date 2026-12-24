@@ -9,6 +9,11 @@ heading is renamed to the version and a fresh `Unreleased` opens above it.
 
 ## [Unreleased]
 
+### Fixed
+
+- Searching an index no longer crashes on Windows with
+  `module 'socketserver' has no attribute 'UnixStreamServer'`.
+
 ## [1.1.0] - 2026-12-24
 
 ### Added
