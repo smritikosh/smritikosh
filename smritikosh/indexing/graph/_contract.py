@@ -32,8 +32,9 @@ class LanguageGraph(ABC):
     - ``holds``: the type of a module-level instance.
     """
 
-    #: The router's language name for the files this graph extracts.
-    language: ClassVar[str]
+    #: The router's language names for the files this graph extracts. A graph
+    #: resolves all of them together, so calls can cross between them.
+    languages: ClassVar[tuple[str, ...]]
     #: Stored paths this graph resolves. Must match the router's extensions.
     extensions: ClassVar[tuple[str, ...]]
 

@@ -259,7 +259,7 @@ def _tools_payload() -> dict[str, object]:
             },
             {
                 "name": "impact",
-                "purpose": "List callers or callees of a Python definition.",
+                "purpose": "List callers or callees of a definition.",
                 "usage": (
                     "smritikosh explore impact NAME [--direction in|out] "
                     "[--depth N] [--include-possible] [--db-path PATH]"
@@ -356,7 +356,7 @@ def _echo_tools_prose() -> None:
     )
     click.echo("3. Cite the returned PATH:START-END evidence.")
     click.echo()
-    click.echo("List the callers (in) or callees (out) of a Python definition:")
+    click.echo("List the callers (in) or callees (out) of a definition:")
     click.echo(
         "   smritikosh explore impact NAME [--direction in|out] [--depth N] "
         "[--include-possible] [--db-path PATH]"
@@ -609,7 +609,7 @@ def get_chunks(
     "--call-sites",
     is_flag=True,
     help="Export direct calls as JSON, including labelled candidates and misses. "
-    "Omit NAME for all Python symbols. External calls are ignored.",
+    "Omit NAME for all symbols. External calls are ignored.",
 )
 @click.option(
     "--class-helpers",
@@ -620,7 +620,9 @@ def get_chunks(
 @click.option(
     "--include-possible",
     is_flag=True,
-    help="Include and label paths through possible factory targets.",
+    help="Include and label paths through possible targets: factory choices, "
+    "implementations of an abstract method, and overloads argument count cannot "
+    "tell apart.",
 )
 @click.option(
     "--direction",
@@ -657,7 +659,7 @@ def impact(
     call_sites: bool,
     class_helpers: bool,
 ) -> None:
-    """List the callers or callees of a Python definition.
+    """List the callers or callees of a definition.
 
     NAME is a symbol id (path:Class.method), a qualified name (Class.method),
     or a bare name. When several definitions match, they are listed instead.

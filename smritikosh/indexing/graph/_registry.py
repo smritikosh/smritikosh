@@ -10,8 +10,9 @@ _GRAPHS: dict[str, LanguageGraph] = {}
 
 
 def register(graph: LanguageGraph) -> None:
-    """Add or replace the graph for ``graph.language``."""
-    _GRAPHS[graph.language] = graph
+    """Add or replace the graph for each of ``graph.languages``."""
+    for language in graph.languages:
+        _GRAPHS[language] = graph
 
 
 def for_language(language: str) -> LanguageGraph | None:
@@ -19,7 +20,8 @@ def for_language(language: str) -> LanguageGraph | None:
 
 
 def registered() -> list[LanguageGraph]:
-    return list(_GRAPHS.values())
+    """Each graph once, even when it serves several languages."""
+    return list(dict.fromkeys(_GRAPHS.values()))
 
 
 def owns(graph: LanguageGraph, path: str) -> bool:

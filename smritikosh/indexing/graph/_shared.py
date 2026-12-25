@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from functools import cache
 from importlib import resources
 
@@ -9,6 +10,7 @@ from tree_sitter import Node, Query
 from tree_sitter_language_pack import get_language
 
 from smritikosh.engine import sm
+from smritikosh.indexing.strategies.ast import CAPTURE_PRIORITY
 from smritikosh.models import Capture, Symbol
 
 __all__ = ["Span", "definitions", "innermost", "one", "refs_query"]
@@ -21,6 +23,8 @@ _KINDS = {
     "definition.class": "class",
     "definition.method": "method",
     "definition.class_init": "method",
+    "definition.interface": "class",
+    "definition.enum": "class",
 }
 
 
@@ -43,7 +47,7 @@ def definitions(
     and its node, so a language can read details such as base classes.
     """
     defs = sorted(
-        (c for c in captures if c.capture_name in _KINDS),
+        _one_kind_per_node(c for c in captures if c.capture_name in _KINDS),
         key=lambda c: c.node.start_byte,
     )
     classes: list[Span] = []
@@ -77,6 +81,21 @@ def definitions(
         )
         nodes[symbol_id] = node
     return symbols, spans, nodes
+
+
+@sm.tracked
+def _one_kind_per_node(captures: Iterable[Capture]) -> list[Capture]:
+    """Keep one capture per node when a language tags it twice (an enum is both
+    a class and an enum); the highest-priority capture wins, matching chunking."""
+    best: dict[tuple[int, int], Capture] = {}
+    for capture in captures:
+        key = (capture.node.start_byte, capture.node.end_byte)
+        current = best.get(key)
+        if current is None or CAPTURE_PRIORITY.get(
+            capture.capture_name, 0
+        ) > CAPTURE_PRIORITY.get(current.capture_name, 0):
+            best[key] = capture
+    return list(best.values())
 
 
 @sm.tracked

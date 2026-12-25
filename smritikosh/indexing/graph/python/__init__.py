@@ -16,7 +16,7 @@ __all__ = ["PythonGraph"]
 
 
 class PythonGraph(LanguageGraph):
-    language = "python"
+    languages = ("python",)
     extensions = (".py",)
 
     def extract(self, parsed: ParsedFile, captures: list[Capture]) -> FileGraph:

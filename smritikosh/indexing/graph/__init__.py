@@ -15,12 +15,14 @@ from smritikosh.indexing.graph._registry import (
     register,
     registered,
 )
+from smritikosh.indexing.graph.jvm import JvmGraph
 from smritikosh.indexing.graph.python import PythonGraph
 from smritikosh.models import Call, CallSite, Capture, Edge, Import, ParsedFile, Symbol
 
 __all__ = ["LanguageGraph", "graph_file", "register", "registered", "resolve"]
 
 register(PythonGraph())
+register(JvmGraph())
 
 
 @sm.tracked
@@ -39,7 +41,7 @@ def resolve(
     *,
     sites: list[CallSite] | None = None,
 ) -> list[Edge]:
-    """Resolve each language against its own files only. Calls never cross languages."""
+    """Resolve each graph against its own files only. Calls never cross graphs."""
     edges: list[Edge] = []
     for graph in registered():
         edges += graph.resolve(

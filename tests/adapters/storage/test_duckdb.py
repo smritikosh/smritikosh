@@ -414,6 +414,7 @@ def test_load_graph_round_trips_every_field(adapter: DuckDBAdapter) -> None:
         "constructs": ["First", "Second"],
         "traits": ["abstract", "async"],
     }
+    graph[1][0].args = 2
 
     adapter.replace_graph("a.py", *graph)
 

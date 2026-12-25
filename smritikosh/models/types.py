@@ -48,11 +48,15 @@ class Symbol:
 class Call:
     path: str
     scope: str
+    # Python: a name. JVM: a chain of fields and calls with argument counts,
+    # e.g. `repo.load(1).items` for `repo.load(x).items.size()`.
     receiver: str | None
     name: str
     line: int
     column: int = 0
     display: str = ""
+    # JVM: the number of arguments, or None for a method reference such as `repo::save`.
+    args: int | None = None
 
 
 @dataclass

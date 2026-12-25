@@ -97,6 +97,7 @@ class DuckDBAdapter(StorageAdapter):
         self.con.execute(
             "ALTER TABLE calls ADD COLUMN IF NOT EXISTS display TEXT DEFAULT ''"
         )
+        self.con.execute("ALTER TABLE calls ADD COLUMN IF NOT EXISTS args INTEGER")
         self.con.execute(
             """
             CREATE TABLE IF NOT EXISTS call_sites (
@@ -272,7 +273,7 @@ class DuckDBAdapter(StorageAdapter):
                 )
             if calls:
                 self.con.executemany(
-                    "INSERT INTO calls VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO calls VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     [astuple(c) for c in calls],
                 )
             if imports:

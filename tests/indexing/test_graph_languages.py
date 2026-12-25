@@ -11,7 +11,7 @@ _FAKE_SYMBOL = Symbol("x.fk:helper", "helper", "function", "x.fk", 1, 1, None)
 
 
 class _FakeGraph(LanguageGraph):
-    language = "fake"
+    languages = ("fake",)
     extensions = (".fk",)
 
     def __init__(self) -> None:
@@ -28,7 +28,7 @@ class _FakeGraph(LanguageGraph):
 @pytest.fixture()
 def fake(monkeypatch: pytest.MonkeyPatch) -> _FakeGraph:
     graph = _FakeGraph()
-    monkeypatch.setitem(_registry._GRAPHS, graph.language, graph)
+    monkeypatch.setitem(_registry._GRAPHS, "fake", graph)
     return graph
 
 
@@ -63,4 +63,4 @@ def test_every_graph_language_matches_the_file_router() -> None:
     for graph in registered():
         for extension in graph.extensions:
             route = router.route(f"file{extension}")
-            assert route is not None and route.language == graph.language
+            assert route is not None and route.language in graph.languages

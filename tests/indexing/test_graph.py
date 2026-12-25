@@ -1,28 +1,6 @@
-from textwrap import dedent
-
-from tree_sitter import Parser
-from tree_sitter_language_pack import get_language
-
-from smritikosh.indexing.extractor import extract_file
-from smritikosh.indexing.graph import graph_file, resolve
-from smritikosh.models import ParsedFile
-
-
-def _graph(path: str, source: str, language: str = "python"):
-    source = dedent(source)
-    tree = Parser(get_language(language)).parse(source.encode())
-    parsed = ParsedFile(path=path, language=language, content=source, tree=tree)
-    return graph_file(parsed, extract_file(parsed, has_tags_scm=True))
-
-
-def _edges(files: dict[str, str]) -> set[tuple[str, str]]:
-    symbols, calls, imports = [], [], []
-    for path, source in files.items():
-        s, c, i = _graph(path, source)
-        symbols += s
-        calls += c
-        imports += i
-    return {(e.src, e.dst) for e in resolve(set(files), symbols, calls, imports)}
+from smritikosh.indexing.graph import resolve
+from tests.indexing._graph_helpers import graph_edges as _edges
+from tests.indexing._graph_helpers import graph_one as _graph
 
 
 def test_should_name_methods_after_their_class() -> None:
@@ -45,6 +23,21 @@ def test_should_name_methods_after_their_class() -> None:
     }
 
 
+def test_should_emit_one_symbol_for_an_enum() -> None:
+    symbols, _, _ = _graph(
+        "a.py",
+        """
+        from enum import Enum
+
+        class Color(Enum):
+            RED = 1
+        """,
+    )
+
+    color = [(s.id, s.kind) for s in symbols if s.name == "Color"]
+    assert color == [("a.py:Color", "class")]
+
+
 def test_should_skip_builtins_and_module_level_calls() -> None:
     _, calls, _ = _graph(
         "a.py",
@@ -61,7 +54,7 @@ def test_should_skip_builtins_and_module_level_calls() -> None:
 
 
 def test_should_return_nothing_for_languages_without_refs_query() -> None:
-    assert _graph("A.java", "class A { void f() { g(); } }", "java") == ([], [], [])
+    assert _graph("a.ts", "function f() { g(); }", "typescript") == ([], [], [])
 
 
 def test_should_resolve_calls_within_a_file() -> None:

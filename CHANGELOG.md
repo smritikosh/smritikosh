@@ -9,6 +9,36 @@ heading is renamed to the version and a fresh `Unreleased` opens above it.
 
 ## [Unreleased]
 
+### Added
+
+- `explore impact` now works for Java and Kotlin. A `queries/<lang>/refs.scm` and a
+  per-language resolver turn their calls and imports into graph edges: calls via `this`,
+  `super`, inherited methods, and on typed fields, parameters and locals scoped to each
+  method or class, plus imported, same-package and wildcard types and constructor calls.
+  Kotlin also resolves top-level functions across a package,
+  `object` members, implicit-`this` member calls, and extension functions by name.
+  Interfaces, enums and objects count as resolvable scopes. Receivers can be chains
+  (`factory.make().save()`, `val repo = factory.make()`) typed by declared return types,
+  fields inherited from another file resolve, and overloads are told apart by argument
+  count. Kotlin builder chains through `apply`/`also`, top-level properties and
+  extension functions declared inside a class resolve too, and so do method
+  references (`repo::save`, `this::handle`, `::top`). A container's element is typed
+  through calls such as `get()`, `first()` and `orElseThrow()` on `Optional<Card>`
+  or `List<Card>`, and through `filter` or `stream()`. Fully qualified names such as
+  `com.app.Visa(1)` resolve, and an anonymous object's methods no longer count as
+  members of the enclosing class. A lambda's single parameter (`it`, `card ->`) is
+  typed as the element of the container it iterates, or as the receiver for `let`
+  and `also`. A call into an interface or abstract method links to the declaration,
+  and to each implementation as a possible edge; overloads that argument count cannot
+  tell apart are possible edges too. Casts (`x as Card`, `(Card) x`),
+  `x ?: y`, and mocks from `mockk<Repo>()`, `spyk(repo)`, `verify(repo)` and
+  `doThrow(e).when(repo)` are typed, and a top-level extension function is picked by
+  its receiver type. When modules each define a class with the same qualified name,
+  each caller uses the one nearest to it. Other ambiguous calls stay unresolved.
+  `explore impact --call-sites` reports Java and Kotlin calls too, and
+  `--include-possible` shows the possible edges.
+  Re-index a Java or Kotlin repo with `--full` to pick it up.
+
 ## [1.1.0] - 2026-12-24
 
 ### Added
